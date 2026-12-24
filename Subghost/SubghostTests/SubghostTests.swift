@@ -73,10 +73,8 @@ struct NotchPreferencesTests {
         ))
     }
 
-    @Test func 展開ポップアップの既定角丸は内側CTAと調和する() {
-        #expect(AppearancePreferences.defaultExpandedCornerRadius == 18)
-        #expect(AppearancePreferences.defaultExpandedCornerRadius > 9)
-        #expect(AppearancePreferences.defaultExpandedCornerRadius < 28)
+    @Test func ノッチの既定角丸は従来のコンパクト表示と同じ() {
+        #expect(AppearancePreferences.defaultCornerRadius == 12)
     }
 
     @Test func Codex使用量は既定で取得する() {
@@ -135,12 +133,41 @@ struct NotchSurfaceShapeTests {
         #expect(horizontal > vertical)
     }
 
+    @Test(arguments: [24.0, 34.0], [8.0, 12.0, 44.0])
+    func 展開途中も下の角丸の半径が変わらない(compactHeight: Double, requestedRadius: Double) throws {
+        let expectedRadius = NotchLayout.cornerRadius(requestedRadius, compactHeight: CGFloat(compactHeight))
+
+        for progress: CGFloat in [0, 0.2, 0.5, 0.8, 1] {
+            let path = NotchSurfaceShape(
+                progress: progress,
+                compactWidth: compactWidth,
+                compactHeight: CGFloat(compactHeight),
+                canvasShoulderInset: NotchLayout.topShoulderWidth,
+                cornerRadius: CGFloat(requestedRadius)
+            ).path(in: canvas)
+
+            let bottom = path.boundingRect.maxY
+            var rightCorner: (vertical: CGFloat, horizontal: CGFloat)?
+            path.forEach { element in
+                if case let .curve(to: end, control1: first, control2: second) = element,
+                   abs(end.y - bottom) < 0.001,
+                   abs(second.y - bottom) < 0.001 {
+                    rightCorner = (bottom - first.y, first.x - end.x)
+                }
+            }
+            let radius = try #require(rightCorner)
+            #expect(abs(radius.horizontal - CGFloat(expectedRadius)) < 0.001)
+            #expect(abs(radius.vertical - CGFloat(expectedRadius) * NotchLayout.cornerBezierControl) < 0.001)
+        }
+    }
+
     private func makeShape(progress: CGFloat) -> NotchSurfaceShape {
         NotchSurfaceShape(
             progress: progress,
             compactWidth: compactWidth,
             compactHeight: compactHeight,
-            canvasShoulderInset: NotchLayout.topShoulderWidth
+            canvasShoulderInset: NotchLayout.topShoulderWidth,
+            cornerRadius: CGFloat(AppearancePreferences.defaultCornerRadius)
         )
     }
 }
@@ -936,6 +963,7 @@ struct HookEventTests {
     }
 
     @Test func 未知または壊れたイベントは解釈しない() {
+        // 壊れた値が入っていても空のJSONではnilを返し、フォールバック名も扱える
         #expect(HookEventDecoder.decode(payload([
             "hook_event_name": "SomethingNew", "session_id": "x"
         ])) == nil)
@@ -945,6 +973,93 @@ struct HookEventTests {
 
     @Test func 監視フックはCLIの判断をブロックしない() {
         #expect(HookEventKind.allCases.allSatisfy { !$0.isBlocking })
+    }
+
+    @Test func 各CLI固有のイベント名を正規化できる() {
+        #expect(HookEventKind(normalizing: "BeforeTool") == .preToolUse)
+        #expect(HookEventKind(normalizing: "AfterTool") == .postToolUse)
+        #expect(HookEventKind(normalizing: "BeforeAgent") == .userPromptSubmit)
+        #expect(HookEventKind(normalizing: "AfterAgent") == .stop)
+        #expect(HookEventKind(normalizing: "PreInvocation") == .userPromptSubmit)
+        #expect(HookEventKind(normalizing: "PostInvocation") == .postToolUse)
+        #expect(HookEventKind(normalizing: "sessionStart") == .sessionStart)
+        #expect(HookEventKind(normalizing: "userPromptSubmitted") == .userPromptSubmit)
+        #expect(HookEventKind(normalizing: "agentStop") == .stop)
+        #expect(HookEventKind(normalizing: "PostToolUseFailure") == .postToolUseFailure)
+        #expect(HookEventKind(normalizing: "Interrupt") == .interrupt)
+        #expect(HookEventKind.interrupt.resultingState == .idle)
+    }
+
+    @Test func 各CLIのペイロードからセッションIDやステップを抽出できる() {
+        // Antigravity: conversationId + toolCall.args (CommandLine)
+        let agyData = payload([
+            "hook_event_name": "PreToolUse",
+            "conversationId": "agy-conv-1",
+            "workspacePaths": ["/Users/me/work/subghost"],
+            "toolCall": [
+                "name": "run_command",
+                "args": ["CommandLine": "swift test --filter Hook"],
+            ],
+        ])
+        let agyEvent = HookEventDecoder.decode(agyData)
+        #expect(agyEvent?.sessionID == "agy-conv-1")
+        #expect(agyEvent?.projectName == "subghost")
+        #expect(agyEvent?.toolName == "run_command")
+        #expect(agyEvent?.stepLabel == "テスト · swift test --filter Hook")
+
+        // Copilot: toolName + toolArgs + workdir + fallbackイベント
+        let copilotData = payload([
+            "sessionId": "cp-1",
+            "workdir": "/tmp/app",
+            "toolName": "Read",
+            "toolArgs": ["FilePath": "/tmp/app/Sources/Main.swift"],
+        ])
+        let copilotEvent = HookEventDecoder.decode(copilotData, fallbackEventName: "preToolUse")
+        #expect(copilotEvent?.kind == .preToolUse)
+        #expect(copilotEvent?.sessionID == "cp-1")
+        #expect(copilotEvent?.projectName == "app")
+        #expect(copilotEvent?.stepLabel == "読込 · Main.swift")
+
+        // apply_patch / MCP / bashVerb
+        let patchStep = HookEventDecoder.stepLabel(
+            tool: "apply_patch",
+            input: ["command": "*** Begin Patch\n*** Update File: Subghost/Core/HookEvent.swift\n"]
+        )
+        #expect(patchStep == "編集 · HookEvent.swift")
+        #expect(HookEventDecoder.stepLabel(tool: "mcp__github__create_issue", input: [:]) == "github · create_issue")
+        #expect(HookEventDecoder.bashVerb("rg HookEvent Subghost") == "検索")
+        #expect(HookEventDecoder.bashVerb("cat README.md") == "読込")
+    }
+
+    @Test func StopFailureのエラー詳細を読み取る() {
+        let rateLimit = HookEventDecoder.decode(payload([
+            "hook_event_name": "StopFailure",
+            "session_id": "s1",
+            "error_type": "rate_limit",
+        ]))
+        #expect(rateLimit?.errorDetail?.contains("レート制限") == true)
+
+        let nested = HookEventDecoder.decode(payload([
+            "hook_event_name": "StopFailure",
+            "session_id": "s2",
+            "error": ["message": "Invalid API key provided"],
+        ]))
+        #expect(nested?.errorDetail == "Invalid API key provided")
+
+        let fallback = HookEventDecoder.decode(payload([
+            "hook_event_name": "StopFailure",
+            "session_id": "s3",
+            "error": "unknown",
+            "last_assistant_message": "API Error: 529 Overloaded",
+        ]))
+        #expect(fallback?.errorDetail == "API Error: 529 Overloaded")
+
+        let unknownOnly = HookEventDecoder.decode(payload([
+            "hook_event_name": "StopFailure",
+            "session_id": "s4",
+            "error": "unknown",
+        ]))
+        #expect(unknownOnly?.errorDetail == nil)
     }
 }
 
@@ -1125,6 +1240,86 @@ struct HookInstallerTests {
         let script = HookInstaller.bridgeScript(socketPath: "/tmp/x.sock")
         #expect(script.contains("[ -S \"$SOCK\" ] || exit 0"))
         #expect(script.contains("--unix-socket"))
+        #expect(script.contains("X-Subghost-Bundle-Id"))
+        #expect(script.contains("emit_passthrough"))
+    }
+
+    @Test func 同一マッチャー内に他ツールのフックが同居していても自分の項目だけを除去する() {
+        let original: [String: Any] = [
+            "hooks": [
+                "PreToolUse": [
+                    [
+                        "matcher": "*",
+                        "hooks": [
+                            ["type": "command", "command": "/usr/local/bin/user-lint"],
+                            ["type": "command", "command": "/bin/sh -c 'x' subghost '/tmp/b' # \(HookInstaller.marker)"],
+                        ],
+                    ],
+                ],
+            ],
+        ]
+        let cleaned = HookInstaller.removeHooks(from: original, target: .claude)
+        let hooks = cleaned["hooks"] as? [String: Any]
+        let groups = hooks?["PreToolUse"] as? [[String: Any]]
+        let inner = groups?.first?["hooks"] as? [[String: Any]]
+        #expect(groups?.count == 1)
+        #expect(inner?.count == 1)
+        #expect(inner?.first?["command"] as? String == "/usr/local/bin/user-lint")
+    }
+
+    @Test func Antigravityはsubghostキーへ分離登録して既存フックを残す() {
+        let original: [String: Any] = [
+            "coucou": ["Stop": [["type": "command", "command": "/tmp/coucou"]]],
+        ]
+        let patched = HookInstaller.addHooks(to: original, scriptPath: "/tmp/b", target: .antigravity)
+        #expect(HookInstaller.containsMarker(in: patched, target: .antigravity))
+        #expect(patched["coucou"] != nil)
+
+        let subghost = patched["subghost"] as? [String: Any]
+        #expect(subghost?["PreToolUse"] != nil)
+        #expect(subghost?["Stop"] != nil)
+
+        let cleaned = HookInstaller.removeHooks(from: patched, target: .antigravity)
+        #expect(!HookInstaller.containsMarker(in: cleaned, target: .antigravity))
+        #expect(cleaned["coucou"] != nil)
+    }
+
+    @Test func GeminiとCopilotのフック形式を生成し解除できる() {
+        let gemini = HookInstaller.addHooks(to: [:], scriptPath: "/tmp/b", target: .gemini)
+        #expect(HookInstaller.containsMarker(in: gemini, target: .gemini))
+        let geminiHooks = gemini["hooks"] as? [String: Any]
+        #expect(geminiHooks?["BeforeTool"] != nil)
+        #expect(geminiHooks?["AfterModel"] == nil)
+        let beforeTool = (geminiHooks?["BeforeTool"] as? [[String: Any]])?.first
+        let geminiInner = (beforeTool?["hooks"] as? [[String: Any]])?.first
+        #expect(geminiInner?["timeout"] as? Int == HookTarget.gemini.hookTimeoutValue)
+        #expect((geminiInner?["command"] as? String)?.contains("'PreToolUse'") == true)
+
+        let copilot = HookInstaller.addHooks(to: [:], scriptPath: "/tmp/b", target: .copilot)
+        #expect(HookInstaller.containsMarker(in: copilot, target: .copilot))
+        #expect(copilot["version"] as? Int == 1)
+        let copilotCleaned = HookInstaller.removeHooks(from: copilot, target: .copilot)
+        #expect(copilotCleaned.isEmpty)
+    }
+
+    @Test func Transcriptから開始ディレクトリとセッションタイトルを読み取れる() {
+        let head = """
+        {"type":"session_meta","payload":{"cwd":"/Users/me/work/alpha"}}
+        {"type":"user","cwd":"/Users/me/work/alpha/subdir"}
+        """
+        #expect(TranscriptReader.sessionRoot(fromHead: head) == "/Users/me/work/alpha")
+
+        let tail = """
+        {"type":"assistant","message":{"content":[{"type":"text","text":"\\"type\\":\\"custom-title\\" を含む本文"}]}}
+        {"type":"ai-title","aiTitle":"Auto Title"}
+        {"type":"custom-title","customTitle":"Renamed Task"}
+        """
+        #expect(TranscriptReader.sessionTitle(inJSONLines: tail) == "Renamed Task")
+
+        let aiOnly = """
+        {"type":"ai-title","aiTitle":"Auto Title"}
+        """
+        #expect(TranscriptReader.sessionTitle(inJSONLines: aiOnly) == "Auto Title")
     }
 }
 
@@ -1523,6 +1718,12 @@ struct HTTPParserTests {
         #expect(String(decoding: parsed.body, as: UTF8.self) == "{\"hello\":\"a\"}")
     }
 
+    @Test func ヘッダからホストアプリやイベントフォールバックをサニタイズして読む() {
+        #expect(HookRequest.sanitizeHeader("  com.cmuxterm.app \n") == "com.cmuxterm.app")
+        #expect(HookRequest.sanitizeHeader("unknown") == nil)
+        #expect(HookRequest.sanitizeHeader("bad\u{0000}header") == nil)
+    }
+
     @Test func ヘッダ終端が無ければ解析しない() {
         #expect(HTTPRequestParser.parse(Data("POST /hook HTTP/1.1".utf8)) == nil)
     }
@@ -1623,9 +1824,101 @@ struct TerminalJumpTests {
         // 内蔵ターミナルは「セッションの所在」を示すだけで、単独の移動先にはならない
         #expect(TerminalApp.terminal.isLaunchable)
         #expect(TerminalApp.ghostty.isLaunchable)
+        #expect(TerminalApp.iterm2.isLaunchable)
+        #expect(TerminalApp.warp.isLaunchable)
         #expect(!TerminalApp.vscode.isLaunchable)
         #expect(!TerminalApp.cursor.isLaunchable)
         #expect(!TerminalApp.windsurf.isLaunchable)
+        #expect(!TerminalApp.cmux.isLaunchable)
+    }
+
+    @Test func 環境変数とバンドルIDからホストアプリを解決できる() {
+        // cmux は TERM_PROGRAM=ghostty を設定するため、bundleID を優先する
+        #expect(
+            TerminalApp.resolve(
+                bundleID: "com.cmuxterm.app",
+                termProgram: "ghostty",
+                entrypoint: nil
+            ) == .cmux
+        )
+        #expect(
+            TerminalApp.resolve(
+                bundleID: "dev.warp.Warp-Preview",
+                termProgram: nil,
+                entrypoint: nil
+            ) == .warp
+        )
+        #expect(
+            TerminalApp.resolve(
+                bundleID: nil,
+                termProgram: "iTerm.app",
+                entrypoint: nil
+            ) == .iterm2
+        )
+        // Remote-SSH 上の VS Code
+        #expect(
+            TerminalApp.resolve(
+                bundleID: nil,
+                termProgram: nil,
+                entrypoint: "claude-vscode"
+            ) == .vscode
+        )
+        // Claude Desktop の Code タブ
+        #expect(
+            TerminalApp.resolve(
+                bundleID: nil,
+                termProgram: nil,
+                entrypoint: "claude-desktop"
+            ) == .claudeDesktop
+        )
+    }
+
+    @Test func セッション生存判定は生きている作業中を誤終了せず死んだPIDだけを閉じる() {
+        let now = Date(timeIntervalSince1970: 100_000)
+
+        // 生きているプロセスは時間が経っても維持する
+        #expect(
+            SessionLifecycle.evaluate(
+                endedAt: nil,
+                pid: 1234,
+                isProcessAlive: true,
+                lastActivityAt: now.addingTimeInterval(-3600),
+                at: now
+            ) == .keep
+        )
+
+        // プロセスが実際に終了していれば猶予入りへ倒す
+        #expect(
+            SessionLifecycle.evaluate(
+                endedAt: nil,
+                pid: 1234,
+                isProcessAlive: false,
+                lastActivityAt: now,
+                at: now
+            ) == .markDead
+        )
+
+        // 終了フックから60秒経過したら除去する
+        #expect(
+            SessionLifecycle.evaluate(
+                endedAt: now.addingTimeInterval(-60),
+                pid: 1234,
+                isProcessAlive: false,
+                lastActivityAt: now.addingTimeInterval(-60),
+                at: now
+            ) == .remove
+        )
+
+        // PID不明のまま12時間無通信のセッションは回収する
+        #expect(
+            SessionLifecycle.evaluate(
+                endedAt: nil,
+                pid: 0,
+                isProcessAlive: false,
+                lastActivityAt: now.addingTimeInterval(-12 * 3600),
+                at: now
+            ) == .remove
+        )
     }
 }
 

@@ -15,19 +15,6 @@
 
 import SwiftUI
 
-/// ノッチ内で使う色と面の強さを一か所へ集約する。
-/// 黒を基調にしつつ、階層ごとの差を小さな明度差と境界線で表す。
-private enum NotchVisualStyle {
-    static let accent = Color(red: 0.42, green: 0.62, blue: 1.0)
-    static let primaryText = Color.white.opacity(0.94)
-    static let secondaryText = Color.white.opacity(0.66)
-    static let tertiaryText = Color.white.opacity(0.46)
-    static let cardFill = Color.white.opacity(0.055)
-    static let cardBorder = Color.white.opacity(0.09)
-    static let selectedFill = accent.opacity(0.12)
-    static let selectedBorder = accent.opacity(0.34)
-}
-
 /// CLIが返すMarkdownを、ポップアップ用の読みやすいネイティブ表現へ変換する。
 /// 壊れた途中応答でもカード全体を空にしないよう、部分的に解析できる場合はその結果を使う。
 nonisolated enum MarkdownPreview {
@@ -52,30 +39,12 @@ private struct MarkdownPreviewText: View {
     var body: some View {
         Text(MarkdownPreview.attributedString(markdown))
             .font(.system(size: 12))
-            .foregroundStyle(.white.opacity(0.88))
-            .lineSpacing(2)
+            .foregroundStyle(SubghostTheme.textPrimary)
+            .tint(SubghostTheme.accent)
+            .lineSpacing(3.5)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
-    }
-}
-
-/// セッション行の実測高。本文やAIタスクの有無で行高が変わるため、件数だけでは
-/// スクロール領域を正しく決められない。
-private struct SessionListContentHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-/// セッション一覧全体の実測高。NSPanelを内容ぴったりへ縮めるために使う。
-private struct SessionsContentHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
     }
 }
 
@@ -86,6 +55,8 @@ struct NotchSurfaceShape: Shape {
     let compactHeight: CGFloat
     /// 上端の外側カーブを描画するため、本体の左右に確保した透明余白。
     let canvasShoulderInset: CGFloat
+    /// 下側の角丸。折りたたみと展開で同じ半径を使う。
+    let cornerRadius: CGFloat
 
     var animatableData: CGFloat {
         get { progress }
@@ -108,14 +79,8 @@ struct NotchSurfaceShape: Shape {
             width: width,
             height: height
         )
-        let requestedBottomRadius = NotchLayout.compactCornerRadius
-            + (NotchLayout.cornerRadius - NotchLayout.compactCornerRadius) * verticalProgress
-        // 側面から底面への曲がり始めを早め、小さな角がカクっと回る印象を抑える。
-        let bottomRadius = min(
-            requestedBottomRadius,
-            width / 2,
-            height / 2
-        )
+        let requestedRadius = NotchLayout.cornerRadius(Double(cornerRadius), compactHeight: startHeight)
+        let bottomRadius = min(CGFloat(requestedRadius), startWidth / 2)
         let shoulder = min(
             NotchLayout.topShoulderWidth,
             max((rect.width - width) / 2, 0)
@@ -127,7 +92,7 @@ struct NotchSurfaceShape: Shape {
         let bottom = surfaceRect.maxY
         let left = surfaceRect.minX
         let right = surfaceRect.maxX
-        let shoulderDepth = min(shoulder, height / 2)
+        let shoulderDepth = min(shoulder, startHeight / 2)
         let leftOuter = left - shoulder
         let rightOuter = right + shoulder
 
@@ -183,6 +148,8 @@ struct NotchView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(NotchPreferences.expansionAnimationDurationKey)
     private var expansionAnimationDuration = NotchPreferences.defaultExpansionAnimationDuration
+    @AppStorage(AppearancePreferences.expandedCornerRadiusKey)
+    private var cornerRadius = AppearancePreferences.defaultCornerRadius
     @State private var showAllUsage = false
     @State private var showQuitConfirmation = false
     /// 黒いノッチ面の内側に表示する内容。輪郭の変形と時間差を付ける。
@@ -194,9 +161,6 @@ struct NotchView: View {
     @State private var transitionID = UUID()
     /// ゴーストへの「覗き込み」合図（コンパクト表示にマウスが乗るたびに+1）
     @State private var ghostPeekTrigger = 0
-    /// ScrollView内の行を実測した高さ。セッションの本文・タスク数が変わるたび更新する。
-    @State private var measuredSessionListHeight: CGFloat = 0
-
     /// 黒い面の濃さ。
     /// コンパクト時は必ず不透明にする（物理ノッチと地続きに見せる必要があるため）。
     /// 展開するにつれて設定した不透明度へ寄せる。
@@ -215,34 +179,21 @@ struct NotchView: View {
             progress: morphProgress,
             compactWidth: notchWidth + NotchLayout.sideWidth * 2,
             compactHeight: topInset,
-            canvasShoulderInset: NotchLayout.topShoulderWidth
+            canvasShoulderInset: NotchLayout.topShoulderWidth,
+            cornerRadius: CGFloat(cornerRadius)
         )
 
         ZStack(alignment: .top) {
             // 表示モードが変わっても差し替えない、1枚のノッチ面。
             // 大きな透明キャンバス内で中央上端を固定し、左右と下へ膨らむ。
             surfaceShape
-                .fill(.black.opacity(surfaceOpacity))
+                .fill(SubghostTheme.bezel.opacity(surfaceOpacity))
                 .shadow(
-                    color: .black.opacity(morphProgress * 0.45),
-                    radius: 10 * morphProgress,
-                    y: 5 * morphProgress
+                    color: .black.opacity(morphProgress * 0.42),
+                    radius: 8 * morphProgress,
+                    y: 2 * morphProgress
                 )
-            // 展開時だけ、ごく薄い青みとハイライトを重ねる。コンパクト時は
-            // 物理ノッチと完全につながるよう純黒のままにする。
-            surfaceShape
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.055),
-                            NotchVisualStyle.accent.opacity(0.045),
-                            Color.clear,
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .opacity(morphProgress)
+
             content(for: renderedMode)
                 .frame(width: contentWidth(for: renderedMode))
                 // 内容の差し替えで輪郭まで新しいビューにしない。
@@ -254,7 +205,8 @@ struct NotchView: View {
                         compactWidth: notchWidth + NotchLayout.sideWidth * 2,
                         compactHeight: topInset,
                         // 内容のマスクは本体幅と同じなので、外側余白は不要。
-                        canvasShoulderInset: 0
+                        canvasShoulderInset: 0,
+                        cornerRadius: CGFloat(cornerRadius)
                     )
                     .fill(.white)
                 }
@@ -275,14 +227,7 @@ struct NotchView: View {
                     }
                 )
         }
-        .contentShape(
-            NotchSurfaceShape(
-                progress: morphProgress,
-                compactWidth: notchWidth + NotchLayout.sideWidth * 2,
-                compactHeight: topInset,
-                canvasShoulderInset: NotchLayout.topShoulderWidth
-            )
-        )
+        .contentShape(surfaceShape)
         .onHover { coordinator.hoverChanged(to: $0) }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onAppear {
@@ -309,8 +254,8 @@ struct NotchView: View {
         guard !reduceMotion else { return .linear(duration: 0.01) }
         return .spring(
             response: animationDuration(to: mode),
-            dampingFraction: 0.82,
-            blendDuration: 0.12
+            dampingFraction: 0.94,
+            blendDuration: 0.08
         )
     }
 
@@ -404,11 +349,13 @@ struct NotchView: View {
     // MARK: - コンパクト：状態アイコンのみ (設計書 4.1 / 6.2)
 
     private var compactContent: some View {
-        HStack(spacing: 0) {
+        let activeState = coordinator.watcher.activeSession?.state ?? .idle
+
+        return HStack(spacing: 0) {
             // 左余白：アクティブセッションの状態
             HStack {
                 PixelGhostView(
-                    state: coordinator.watcher.activeSession?.state ?? .idle,
+                    state: activeState,
                     peekTrigger: ghostPeekTrigger
                 )
             }
@@ -421,23 +368,28 @@ struct NotchView: View {
 
             Spacer(minLength: notchWidth)
 
-            // 右余白：一覧に出しているセッション数。
+            // 右余白：一覧に出しているセッション数とライブ計器。
             // コンパクト時はドットを並べるより、動作中の件数を一目で読めるようにする。
             HStack(spacing: 4) {
                 let visible = coordinator.watcher.visibleSessions
                 if let countdown = coordinator.sleepScheduler.countdown {
+                    let tint = countdown.isPaused ? SubghostTheme.textMuted : SubghostTheme.accent
                     // まもなく寝ることは、どの表示に切り替わっていても目に入るようにする。
-                    HStack(spacing: 2) {
-                        Image(systemName: "zzz")
-                            .font(.system(size: 9, weight: .bold))
+                    HStack(spacing: 3) {
+                        Image(systemName: "moon.zzz")
+                            .font(.system(size: 9, weight: .medium))
                         Text("\(Int(ceil(countdown.remaining)))")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
                     }
-                    .foregroundStyle(countdown.isPaused ? Color.gray : Color.purple)
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule(style: .continuous).fill(tint.opacity(0.16)))
                 } else if visible.isEmpty {
                     Image(systemName: "moon.zzz")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.gray)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(SubghostTheme.textMuted.opacity(0.8))
                 } else {
                     if let active = coordinator.watcher.activeSession {
                         StateDot(
@@ -447,8 +399,9 @@ struct NotchView: View {
                         )
                     }
                     Text("\(visible.count)")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.78))
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(SubghostTheme.textSecondary)
                 }
             }
             .frame(width: NotchLayout.sideWidth)
@@ -491,7 +444,7 @@ struct NotchView: View {
     private var notificationContent: some View {
         let session = coordinator.notificationSession ?? coordinator.watcher.activeSession
 
-        return VStack(alignment: .leading, spacing: 9) {
+        return VStack(alignment: .leading, spacing: 8) {
             Color.clear.frame(height: topInset)   // ノッチ本体を避ける
 
             notificationHeader(session)
@@ -501,11 +454,11 @@ struct NotchView: View {
                    || !session.preview.isEmpty
                    || session.lastReply?.isEmpty == false
                    || !session.taskList.isEmpty {
-               conversationPreview(
-                   prompt: session.lastUserPrompt,
-                   reply: session.preview.isEmpty
-                       ? (session.lastReply.map { [$0] } ?? [])
-                       : session.preview,
+                conversationPreview(
+                    prompt: session.lastUserPrompt,
+                    reply: session.preview.isEmpty
+                        ? (session.lastReply.map { [$0] } ?? [])
+                        : session.preview,
                     tasks: session.taskList
                 )
             } else if let rawPreview = session?.preview, !rawPreview.isEmpty {
@@ -513,72 +466,68 @@ struct NotchView: View {
                 let preview = AppearancePreferences.maskedPreview(rawPreview)
                 // 応答は長くなるため、折り返して読めるようにし、スクロールできるようにする
                 ScrollView(.vertical) {
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 4) {
                         ForEach(Array(preview.enumerated()), id: \.offset) { _, line in
                             Text(line)
                                 .font(.system(size: 12))
-                                .foregroundStyle(.white.opacity(0.88))
+                                .foregroundStyle(SubghostTheme.textPrimary)
+                                .lineSpacing(3)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .textSelection(.enabled)
                         }
                     }
-                    .padding(8)
+                    .padding(12)
                 }
                 .frame(maxWidth: .infinity, maxHeight: 210, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.08)))
+                .notchCard(tier: .recessed)
             } else if AppearancePreferences.hidePreviewText {
                 Text("会話本文はプライバシー設定で非表示です")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.58))
+                    .foregroundStyle(SubghostTheme.textMuted)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 8)
             } else {
                 Text(session == nil
                      ? "AI CLI が見つかりません"
                      : "応答待ち…")
-                .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.5))
+                    .font(.system(size: 12))
+                    .foregroundStyle(SubghostTheme.textMuted)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 8)
             }
 
+            let stateColor = session.map { SubghostTheme.color(for: $0.state) }
+
             HStack(spacing: 8) {
-                // Vibe Islandの下部カードに合わせ、主要操作を1枚の大きな導線にする。
-                // 以前は短いテキストボタンだけで、展開カードの余韻が弱かった。
                 Button { coordinator.jumpToTerminal() } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.up.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .frame(width: 24, height: 24)
-                            .background(Circle().fill(.white.opacity(0.10)))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(stateColor ?? SubghostTheme.accent)
+                            .frame(width: 18)
+                        Text("該当タブへ移動")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(SubghostTheme.textPrimary)
 
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("該当タブへ移動")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("ターミナルで作業を続ける")
-                                .font(.system(size: 9))
-                                .foregroundStyle(.white.opacity(0.55))
-                        }
                         Spacer(minLength: 4)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.5))
+
+                        if let terminal = session?.info.terminalName {
+                            Text(terminal)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(SubghostTheme.textSecondary)
+                                .lineLimit(1)
+                        }
                     }
-                    .foregroundStyle(.white.opacity(0.88))
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(.white.opacity(0.08))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .stroke(.white.opacity(0.08), lineWidth: 1)
-                    )
+                    .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 38, alignment: .leading)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(
+                    NotchPrimaryButtonStyle(
+                        emphasis: .tinted(accent: stateColor),
+                        cornerRadius: SubghostTheme.radiusCard
+                    )
+                )
                 .accessibilityLabel("該当タブへ移動")
                 .accessibilityHint("このセッションが動いているターミナルのタブを前面に出します")
                 .frame(maxWidth: .infinity)
@@ -587,12 +536,10 @@ struct NotchView: View {
                     coordinator.showSessions()
                 } label: {
                     Image(systemName: "list.bullet")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.76))
-                        .frame(width: 28, height: 26)
-                        .background(RoundedRectangle(cornerRadius: 7).fill(.white.opacity(0.07)))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .frame(width: 38, height: 38)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NotchSecondaryButtonStyle(cornerRadius: SubghostTheme.radiusCard))
                 .help("セッション一覧を開く")
                 .accessibilityLabel("セッション一覧を開く")
             }
@@ -603,82 +550,62 @@ struct NotchView: View {
         .onTapGesture { coordinator.jumpToTerminal() }
     }
 
-    /// Vibe Islandの展開カードに合わせた、現在セッションのヘッダー。
-    /// 1行目はプロジェクト、2行目は直近の指示を置き、右側にはCLI・端末・経過時間をまとめる。
-    @ViewBuilder
+    /// セッション名と状態を見せ、本文は下の会話カードにまとめる。
     private func notificationHeader(_ session: MonitoredSession?) -> some View {
-        HStack(alignment: .top, spacing: 9) {
-            PixelGhostView(state: session?.state ?? .idle, pixelSize: 2.5)
-                .frame(width: 25, height: 25)
+        let isCompletionNotification = coordinator.mode == .notification
+            && coordinator.notificationSession?.state == .completed
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(session?.info.displayName ?? "セッションなし")
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .foregroundStyle(NotchVisualStyle.primaryText)
-                    .lineLimit(1)
+        return HStack(alignment: .center, spacing: 12) {
+            GhostStageView(
+                state: session?.state ?? .idle,
+                size: 52,
+                pixelSize: 5,
+                celebrationID: isCompletionNotification ? coordinator.completionCelebrationID : nil
+            )
 
-                if let prompt = session?.lastUserPrompt,
-                   !prompt.isEmpty {
-                    Text(AppearancePreferences.maskedPreview(prompt))
-                        .font(.system(size: 11))
-                        .foregroundStyle(NotchVisualStyle.secondaryText)
-                        .lineLimit(1)
-                } else {
-                    Text(session == nil ? "AI CLIを待っています" : "応答を監視中")
-                        .font(.system(size: 11))
-                        .foregroundStyle(NotchVisualStyle.secondaryText)
-                        .lineLimit(1)
+            VStack(alignment: .leading, spacing: 5) {
+                if let session {
+                    HStack(spacing: 8) {
+                        TagBadge(text: session.info.profile.displayName, style: .agent(session.info.profile.id))
+                        TagBadge(text: session.state.displayName, style: .state(session.state))
+                    }
                 }
 
-                if let session {
-                    HStack(spacing: 5) {
-                        TagBadge(
-                            text: session.info.profile.displayName,
-                            tint: profileTint(session.info.profile)
-                        )
-                        TagBadge(
-                            text: session.state.displayName,
-                            tint: stateBadgeTint(session.state)
-                        )
-                        if let terminal = session.info.terminalName {
-                            Text(terminal)
-                                .font(.system(size: 9, weight: .medium))
-                                .foregroundStyle(NotchVisualStyle.tertiaryText)
-                                .lineLimit(1)
-                        }
+                Text(session?.info.displayName ?? "セッションなし")
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .foregroundStyle(SubghostTheme.textPrimary)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+
+                if let session,
+                   session.state == .thinking,
+                   let step = session.currentStep,
+                   !step.isEmpty,
+                   !AppearancePreferences.hidePreviewText {
+                    HStack(spacing: 6) {
+                        LiveActivityBars(color: SubghostTheme.accent, maxHeight: 8)
+                        Text(step)
+                            .font(.system(size: 11))
+                            .foregroundStyle(SubghostTheme.textSecondary)
+                            .lineLimit(1)
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            Spacer(minLength: 4)
-
-            VStack(alignment: .trailing, spacing: 4) {
+            VStack(alignment: .trailing, spacing: 5) {
                 if let usage = coordinator.watcher.usage {
                     UsageBadge(usage: usage, showsRemainingTime: false)
                 }
                 if let session {
                     Text(sessionElapsedText(session))
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(NotchVisualStyle.tertiaryText)
+                        .foregroundStyle(SubghostTheme.textMuted)
                 }
             }
         }
-        .padding(.horizontal, 2)
-    }
-
-    private func profileTint(_ profile: CLIProfile) -> Color {
-        switch profile.id {
-        case "claude": return .orange.opacity(0.42)
-        case "codex": return .blue.opacity(0.48)
-        default: return .green.opacity(0.42)
-        }
-    }
-
-    private func stateBadgeTint(_ state: AIState) -> Color {
-        switch state {
-        case .idle, .completed, .error: return .white.opacity(0.18)
-        case .thinking: return NotchVisualStyle.accent.opacity(0.45)
-        }
+        .padding(.horizontal, 4)
+        .padding(.bottom, 2)
     }
 
     private func sessionElapsedText(_ session: MonitoredSession) -> String {
@@ -689,6 +616,7 @@ struct NotchView: View {
         let hours = minutes / 60
         return hours < 24 ? "\(hours)h" : "\(hours / 24)d"
     }
+
     /// transcriptを読める環境では、完了通知の中に直近の往復をまとめて出す。
     /// 本文はCLIフックが渡す入力とローカル記録から得る。
     private func conversationPreview(
@@ -698,15 +626,14 @@ struct NotchView: View {
     ) -> some View {
         let displayedPrompt = prompt.map(AppearancePreferences.maskedPreview)
         let displayedReply = AppearancePreferences.maskedPreview(reply)
-
         return ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 12) {
                 if let displayedPrompt, !displayedPrompt.isEmpty {
                     previewSection(
                         title: "送信内容",
                         systemImage: "arrow.up.right",
                         markdown: displayedPrompt,
-                        tint: NotchVisualStyle.accent
+                        isPrompt: true
                     )
                 }
                 if !displayedReply.isEmpty {
@@ -714,107 +641,128 @@ struct NotchView: View {
                         title: "返答",
                         systemImage: "arrow.down.left",
                         markdown: MarkdownPreview.source(from: displayedReply),
-                        tint: .green
+                        isPrompt: false
                     )
                 }
                 if !tasks.isEmpty {
                     taskListSection(tasks)
                 }
             }
-            .padding(8)
+            .padding(14)
         }
         .frame(maxWidth: .infinity, maxHeight: 300, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(.black.opacity(0.30))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(.white.opacity(0.07), lineWidth: 1)
-        )
+        .notchCard(tier: .recessed)
     }
 
     private func taskListSection(_ tasks: [AITaskItem]) -> some View {
         let completedCount = tasks.filter { $0.status == .completed }.count
         let inProgressCount = tasks.filter { $0.status == .inProgress }.count
         let pendingCount = tasks.filter { $0.status == .pending }.count
+        let progress = tasks.isEmpty ? 0 : CGFloat(completedCount) / CGFloat(tasks.count)
 
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
                 Text("タスク")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.84))
-                Text("(\(completedCount) 完了、\(inProgressCount) 進行中、\(pendingCount) 未着手)")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.white.opacity(0.42))
-                Spacer(minLength: 0)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(SubghostTheme.textSecondary)
+                Text("\(completedCount) / \(tasks.count)")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(SubghostTheme.textPrimary)
+
+                PixelMeter(fraction: Double(progress), segments: 10, tint: SubghostTheme.positive, track: .white.opacity(0.12))
+                .frame(width: 48, height: 4)
+
+                Spacer(minLength: 4)
+
+                Text("\(inProgressCount) 進行中・\(pendingCount) 未着手")
+                    .font(.system(size: 10))
+                    .monospacedDigit()
+                    .foregroundStyle(SubghostTheme.textMuted)
             }
 
             ForEach(Array(tasks.prefix(3))) { task in
-                HStack(alignment: .top, spacing: 5) {
-                    Image(systemName: task.status == .completed
-                          ? "checkmark.square.fill"
-                          : "square")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(taskTint(task.status))
-                        .frame(width: 13)
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: task.status.systemImage)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(SubghostTheme.color(for: task.status))
+                        .frame(width: 16, alignment: .center)
                     Text(AppearancePreferences.maskedPreview(task.title))
                         .font(.system(size: 11))
                         .foregroundStyle(task.status == .completed
-                                         ? .white.opacity(0.48)
-                                         : .white.opacity(0.82))
+                                         ? SubghostTheme.textMuted
+                                         : SubghostTheme.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                         .lineLimit(1)
-                        .strikethrough(task.status == .completed, color: .white.opacity(0.36))
+                        .strikethrough(task.status == .completed, color: SubghostTheme.textMuted.opacity(0.6))
                 }
             }
 
             if tasks.count > 3 {
-                Text("…+\(tasks.count - 3)件")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.white.opacity(0.42))
+                Text("ほか \(tasks.count - 3) 件")
+                    .font(.system(size: 10))
+                    .monospacedDigit()
+                    .foregroundStyle(SubghostTheme.textMuted)
             }
         }
         .padding(9)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(.black.opacity(0.30))
+            RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
+                .fill(Color.black.opacity(0.26))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(.white.opacity(0.06), lineWidth: 1)
+            RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.09), Color.white.opacity(0.02)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
         )
-    }
-
-    private func taskTint(_ status: AITaskStatus) -> Color {
-        switch status {
-        case .pending: return .white.opacity(0.55)
-        case .inProgress: return NotchVisualStyle.accent
-        case .completed: return .green
-        case .blocked: return .orange
-        case .cancelled: return .red.opacity(0.8)
-        }
     }
 
     private func previewSection(
         title: String,
         systemImage: String,
         markdown: String,
-        tint: Color
+        isPrompt: Bool
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(title, systemImage: systemImage)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(tint.opacity(0.95))
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10, weight: .medium))
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(isPrompt ? SubghostTheme.textMuted : SubghostTheme.accent)
+            .accessibilityAddTraits(.isHeader)
 
             MarkdownPreviewText(markdown: markdown)
+        }
+        .padding(isPrompt ? 10 : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if isPrompt {
+                RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
+                    .fill(Color.black.opacity(0.28))
+            }
+        }
+        .overlay(alignment: .leading) {
+            if isPrompt {
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(SubghostTheme.hairlineStrong)
+                    .frame(width: 2)
+                    .padding(.vertical, 8)
+            }
         }
     }
 
     // MARK: - 展開（一覧）：複数CLIをまとめて見る
 
     private var sessionsContent: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             // 使用量と操作は、ノッチ下に専用の行を作らずメニューバー帯へ収める。
             sessionsMenuBar
 
@@ -823,7 +771,7 @@ struct NotchView: View {
             let visible = coordinator.watcher.visibleSessions
             if !visible.isEmpty {
                 ScrollView(.vertical) {
-                    LazyVStack(spacing: 3) {
+                    LazyVStack(spacing: NotchLayout.sessionRowSpacing) {
                         ForEach(visible) { session in
                             SessionRow(
                                 session: session,
@@ -837,65 +785,17 @@ struct NotchView: View {
                             )
                         }
                     }
-                    .padding(.trailing, 3)
-                    .background(
-                        GeometryReader { proxy in
-                            Color.clear.preference(
-                                key: SessionListContentHeightKey.self,
-                                value: proxy.size.height
-                            )
-                        }
-                    )
+                    .padding(.trailing, 4)
                 }
                 .scrollIndicators(.visible)
-                .frame(height: NotchLayout.sessionsListViewportHeight(
-                    measuredContentHeight: measuredSessionListHeight,
-                    count: visible.count
-                ))
+                // パネルの高さをPreferenceで測って再設定すると、NSHostingViewの
+                // レイアウトと測定が相互に発火し続けることがある。行高の見積りは
+                // NotchPanel側と共有し、一覧は常に安定したビューポートで描画する。
+                .frame(height: NotchLayout.sessionsListHeight(count: visible.count))
             }
 
             if coordinator.watcher.sessions.isEmpty {
-                VStack(spacing: 7) {
-                    ZStack {
-                        Circle()
-                            .fill(NotchVisualStyle.accent.opacity(0.13))
-                            .frame(width: 38, height: 38)
-                        Circle()
-                            .stroke(NotchVisualStyle.accent.opacity(0.24), lineWidth: 1)
-                            .frame(width: 38, height: 38)
-                        PixelGhostView(state: .idle, pixelSize: 2.7)
-                    }
-                    Text("AI CLIを待っています")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(NotchVisualStyle.primaryText)
-                    Text("フック連携を有効にしてCLIで作業すると、\nここに作業状態が表示されます。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(NotchVisualStyle.secondaryText)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button {
-                        coordinator.openSettings()
-                    } label: {
-                        Label("設定を開く", systemImage: "gearshape")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.84))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(.white.opacity(0.10)))
-                            .overlay(Capsule().stroke(.white.opacity(0.10), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 13)
-                .background(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(NotchVisualStyle.cardFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .stroke(NotchVisualStyle.cardBorder, lineWidth: 1)
-                )
+                emptySessionsCard
             }
 
             // 隠したぶんは黙って消さず、件数と戻す手段を残す
@@ -904,62 +804,92 @@ struct NotchView: View {
                     coordinator.watcher.revealsHiddenSessions = false
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.white.opacity(0.75))
-                .padding(.top, 1)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(SubghostTheme.textSecondary)
+                .padding(.top, 4)
             } else if coordinator.watcher.hiddenSessionCount > 0 {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     Text("他に \(coordinator.watcher.hiddenSessionCount) 件（放置中）")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.5))
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(SubghostTheme.textMuted)
                     Button("すべて表示") {
                         coordinator.watcher.unhideAll()
                         coordinator.watcher.revealsHiddenSessions = true
                     }
                     .buttonStyle(.plain)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(SubghostTheme.textSecondary)
                 }
-                .padding(.top, 1)
+                .padding(.top, 4)
             }
         }
         .padding(.horizontal, NotchLayout.expandedHorizontalPadding)
         .padding(.bottom, NotchLayout.expandedBottomPadding)
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: SessionsContentHeightKey.self,
-                    value: proxy.size.height
-                )
+    }
+
+    private var emptySessionsCard: some View {
+        HStack(spacing: 20) {
+            GhostStageView(state: .idle, size: 76, pixelSize: 7)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("AI CLIを待っています")
+                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                    .foregroundStyle(SubghostTheme.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                Text("フック連携を有効にすると、CLIの作業状態がここに表示されます。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(SubghostTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 12) {
+                    Button {
+                        coordinator.openSettings()
+                    } label: {
+                        Label("設定を開く", systemImage: "gearshape")
+                            .font(.system(size: 11, weight: .medium))
+                            .padding(.horizontal, 10)
+                            .frame(height: 26)
+                    }
+                    .buttonStyle(NotchSecondaryButtonStyle())
+
+                    HStack(spacing: 6) {
+                        ForEach(CLIProfile.builtins) { profile in
+                            AgentIconView(agentID: profile.id, pixelSize: 2)
+                                .help(profile.displayName)
+                        }
+                    }
+                }
             }
-        )
-        .onPreferenceChange(SessionListContentHeightKey.self) { height in
-            let measured = ceil(height)
-            guard measured > 0,
-                  abs(measuredSessionListHeight - measured) > 0.5
-            else { return }
-            measuredSessionListHeight = measured
+
+            Spacer(minLength: 0)
         }
-        .onPreferenceChange(SessionsContentHeightKey.self) { height in
-            guard height > 0 else { return }
-            coordinator.reportContentHeight(height, for: .sessions)
-        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, minHeight: NotchLayout.emptySessionsCardHeight, alignment: .leading)
+        .notchCard()
     }
 
     /// 物理ノッチの左右にあるメニューバー帯を、情報と操作の置き場として使う。
     private var sessionsMenuBar: some View {
         HStack(spacing: 0) {
             HStack(spacing: 6) {
+                if !coordinator.watcher.visibleSessions.isEmpty {
+                    StateDot(
+                        state: coordinator.watcher.activeSession?.state ?? .idle,
+                        pulsing: false,
+                        size: 6
+                    )
+                }
                 Text("セッション")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(NotchVisualStyle.primaryText)
+                    .foregroundStyle(SubghostTheme.textPrimary)
+                    .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                 Text("\(coordinator.watcher.visibleSessions.count)")
-                    .font(.system(size: 9, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.78))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(.white.opacity(0.11)))
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(SubghostTheme.textMuted)
                 if let usage = coordinator.watcher.usage {
                     let others = coordinator.watcher.allUsage
                     Button {
@@ -969,8 +899,8 @@ struct NotchView: View {
                             UsageBadge(usage: usage, showsRemainingTime: false)
                             if others.count > 1 {
                                 Image(systemName: showAllUsage ? "chevron.up" : "chevron.down")
-                                    .font(.system(size: 8))
-                                    .foregroundStyle(.white.opacity(0.4))
+                                    .font(.system(size: 9, weight: .medium))
+                                    .foregroundStyle(SubghostTheme.textMuted)
                             }
                         }
                     }
@@ -988,74 +918,78 @@ struct NotchView: View {
             Color.clear
                 .frame(width: notchWidth + NotchLayout.menuBarNotchClearance * 2)
 
-            HStack(spacing: 4) {
-                Button {
-                    coordinator.showActivity()
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 11, weight: .semibold))
-                        if coordinator.activity.unreadCount > 0 {
-                            Text("\(coordinator.activity.unreadCount)")
-                                .font(.system(size: 9, weight: .bold, design: .rounded))
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(Color.red.opacity(0.85)))
+            HStack {
+                NotchToolbarRail {
+                    Button {
+                        coordinator.showActivity()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 11.5, weight: .regular))
+                            if coordinator.activity.unreadCount > 0 {
+                                Text("\(coordinator.activity.unreadCount)")
+                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule(style: .continuous).fill(SubghostTheme.negative))
+                            }
                         }
                     }
-                }
-                .buttonStyle(NotchToolbarButtonStyle())
-                .help("アクティビティ履歴")
-                .accessibilityLabel(coordinator.activity.unreadCount > 0
-                                    ? "アクティビティ履歴。未読\(coordinator.activity.unreadCount)件"
-                                    : "アクティビティ履歴")
+                    .buttonStyle(NotchToolbarButtonStyle())
+                    .help("アクティビティ履歴")
+                    .accessibilityLabel(coordinator.activity.unreadCount > 0
+                                        ? "アクティビティ履歴。未読\(coordinator.activity.unreadCount)件"
+                                        : "アクティビティ履歴")
 
-                Button {
-                    coordinator.dismissExpandedPanel()
-                } label: {
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .buttonStyle(NotchToolbarButtonStyle())
-                .help("折りたたむ")
-                .accessibilityLabel("折りたたむ")
+                    Button {
+                        coordinator.dismissExpandedPanel()
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 11.5, weight: .regular))
+                    }
+                    .buttonStyle(NotchToolbarButtonStyle())
+                    .help("折りたたむ")
+                    .accessibilityLabel("折りたたむ")
 
-                Button {
-                    coordinator.toggleMute()
-                } label: {
-                    Image(systemName: coordinator.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .font(.system(size: 12))
-                }
-                .buttonStyle(NotchToolbarButtonStyle(
-                    tint: coordinator.isMuted ? .white.opacity(0.55) : .white.opacity(0.82)
-                ))
-                .help(coordinator.isMuted ? "サウンドを有効にする" : "サウンドを消音する")
-                .accessibilityLabel("サウンド")
-                .accessibilityValue(coordinator.isMuted ? "消音中" : "オン")
-                .accessibilityHint(coordinator.isMuted ? "サウンドを有効にします" : "サウンドを消音します")
+                    Button {
+                        coordinator.toggleMute()
+                    } label: {
+                        Image(systemName: coordinator.isMuted ? "speaker.slash" : "speaker.wave.2")
+                            .font(.system(size: 11.5, weight: .regular))
+                    }
+                    .buttonStyle(NotchToolbarButtonStyle(
+                        tint: coordinator.isMuted ? SubghostTheme.textMuted : nil
+                    ))
+                    .help(coordinator.isMuted ? "サウンドを有効にする" : "サウンドを消音する")
+                    .accessibilityLabel("サウンド")
+                    .accessibilityValue(coordinator.isMuted ? "消音中" : "オン")
+                    .accessibilityHint(coordinator.isMuted ? "サウンドを有効にします" : "サウンドを消音します")
 
-                // SettingsLink は Scene の環境が要るため、Scene外のこのパネルでは動かない。
-                // 自前の設定ウインドウを開く（SettingsWindowController 参照）。
-                Button {
-                    coordinator.openSettings()
-                } label: {
-                    Image(systemName: "gearshape.fill")
-                        .font(.system(size: 12))
-                }
-                .buttonStyle(NotchToolbarButtonStyle())
-                .help("設定を開く")
-                .accessibilityLabel("設定を開く")
+                    // SettingsLink は Scene の環境が要るため、Scene外のこのパネルでは動かない。
+                    // 自前の設定ウインドウを開く（SettingsWindowController 参照）。
+                    Button {
+                        coordinator.openSettings()
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 11.5, weight: .regular))
+                    }
+                    .buttonStyle(NotchToolbarButtonStyle())
+                    .help("設定を開く")
+                    .accessibilityLabel("設定を開く")
 
-                // ノッチからもすぐ終了できるようにする
-                Button {
-                    showQuitConfirmation = true
-                } label: {
-                    Image(systemName: "power")
-                        .font(.system(size: 12))
+                    // ノッチからもすぐ終了できるようにする
+                    Button {
+                        showQuitConfirmation = true
+                    } label: {
+                        Image(systemName: "power")
+                            .font(.system(size: 11.5, weight: .regular))
+                    }
+                    .buttonStyle(NotchToolbarButtonStyle(tint: SubghostTheme.textMuted))
+                    .help("Subghostを終了")
+                    .accessibilityLabel("Subghostを終了")
                 }
-                .buttonStyle(NotchToolbarButtonStyle(tint: .white.opacity(0.58)))
-                .help("Subghostを終了")
-                .accessibilityLabel("Subghostを終了")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -1070,61 +1004,78 @@ struct NotchView: View {
     private var sleepReservationBanner: some View {
         let scheduler = coordinator.sleepScheduler
         if let countdown = scheduler.countdown {
-            sleepBannerFrame {
-                Image(systemName: "moon.zzz.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.purple)
-                VStack(alignment: .leading, spacing: 1) {
+            sleepBannerFrame(isCountdown: true) {
+                Image(systemName: "moon.zzz")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(countdown.isPaused ? SubghostTheme.textMuted : SubghostTheme.accent)
+                VStack(alignment: .leading, spacing: 2) {
                     Text("\(countdown.label) の完了により、あと \(Int(ceil(countdown.remaining))) 秒でスリープします")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.9))
+                        .monospacedDigit()
+                        .foregroundStyle(SubghostTheme.textPrimary)
                     if let hold = countdown.holdMessage {
                         Text(hold)
                             .font(.system(size: 10))
-                            .foregroundStyle(.orange.opacity(0.9))
+                            .foregroundStyle(SubghostTheme.warning)
                     }
                 }
-                Spacer(minLength: 6)
-                Button("取り消す") { coordinator.cancelSleepCountdown() }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
+                Spacer(minLength: 8)
+                Button {
+                    coordinator.cancelSleepCountdown()
+                } label: {
+                    Text("取り消す")
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(NotchSecondaryButtonStyle(cornerRadius: SubghostTheme.radiusControl))
             }
         } else if scheduler.isReserved {
-            sleepBannerFrame {
+            sleepBannerFrame(isCountdown: false) {
                 Image(systemName: "moon.zzz")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.purple.opacity(0.9))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(SubghostTheme.textSecondary)
                 // 複数を予約しているときは、最後の1つが終わるまで待つことを明示する
                 Text(scheduler.reservations.count > 1
                      ? "\(scheduler.reservationLabel) のタスクがすべて終わったらスリープします"
                      : "\(scheduler.reservationLabel) のタスクが終わったらスリープします")
                     .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(SubghostTheme.textSecondary)
                     .lineLimit(2)
-                Spacer(minLength: 6)
-                Button("解除") { coordinator.cancelAllSleepReservations() }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.8))
+                Spacer(minLength: 8)
+                Button {
+                    coordinator.cancelAllSleepReservations()
+                } label: {
+                    Text("解除")
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(NotchSecondaryButtonStyle(cornerRadius: SubghostTheme.radiusControl))
             }
         }
     }
 
     private func sleepBannerFrame<Content: View>(
+        isCountdown: Bool,
         @ViewBuilder content: () -> Content
     ) -> some View {
         HStack(spacing: 8) { content() }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.purple.opacity(0.22)))
+            .notchCard(
+                tier: .elevated,
+                cornerRadius: SubghostTheme.radiusCard,
+                accent: isCountdown ? SubghostTheme.accent : nil,
+                emphasized: isCountdown
+            )
     }
 
     // MARK: - 展開（履歴）：見逃したイベントを確認
 
     private var activityContent: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Color.clear.frame(height: topInset)
 
             HStack(spacing: 8) {
@@ -1132,15 +1083,16 @@ struct NotchView: View {
                     coordinator.showSessions()
                 } label: {
                     Label("一覧", systemImage: "chevron.left")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.8))
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NotchSecondaryButtonStyle(cornerRadius: SubghostTheme.radiusControl))
                 .accessibilityLabel("セッション一覧へ戻る")
 
                 Text("アクティビティ")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(SubghostTheme.textPrimary)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if !coordinator.activity.entries.isEmpty {
@@ -1148,20 +1100,26 @@ struct NotchView: View {
                         coordinator.activity.clear()
                     }
                     .buttonStyle(.plain)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.65))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(SubghostTheme.textMuted)
                 }
             }
 
             if coordinator.activity.entries.isEmpty {
-                ContentUnavailableView {
-                    Label("履歴はまだありません", systemImage: "clock")
-                } description: {
+                VStack(spacing: 8) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundStyle(SubghostTheme.textMuted)
+                    Text("履歴はまだありません")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(SubghostTheme.textSecondary)
                     Text("完了とエラーがここに表示されます")
+                        .font(.system(size: 11))
+                        .foregroundStyle(SubghostTheme.textMuted)
                 }
-                .foregroundStyle(.white.opacity(0.6))
                 .frame(maxWidth: .infinity)
                 .frame(height: 120)
+                .notchCard(tier: .standard, cornerRadius: SubghostTheme.radiusCard)
             } else {
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 4) {
@@ -1189,25 +1147,27 @@ struct NotchView: View {
     // MARK: - 展開（初回案内）：ようこそ→フック連携→権限→完了
 
     private var onboardingContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Color.clear.frame(height: topInset)
 
             HStack(spacing: 8) {
                 Text("セットアップ")
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(NotchVisualStyle.primaryText)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(SubghostTheme.textPrimary)
                 Spacer()
                 Text("\(coordinator.onboardingStep.rawValue + 1) / \(OnboardingStep.allCases.count)")
-                    .font(.system(size: 9, weight: .bold, design: .rounded))
-                    .foregroundStyle(NotchVisualStyle.secondaryText)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(SubghostTheme.textSecondary)
                     .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(.white.opacity(0.08)))
+                    .padding(.vertical, 2)
+                    .background(Capsule(style: .continuous).fill(Color.white.opacity(0.08)))
+                    .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75))
                 if coordinator.onboardingStep != .done {
                     Button("スキップ") { coordinator.skipOnboarding() }
                         .buttonStyle(.plain)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(NotchVisualStyle.secondaryText)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(SubghostTheme.textMuted)
                 }
             }
             .accessibilityElement(children: .contain)
@@ -1217,28 +1177,21 @@ struct NotchView: View {
 
             HStack(spacing: 5) {
                 ForEach(OnboardingStep.allCases, id: \.self) { step in
-                    Capsule()
-                        .fill(
-                            step.rawValue <= coordinator.onboardingStep.rawValue
-                                ? NotchVisualStyle.accent
-                                : .white.opacity(0.13)
-                        )
+                    let isReached = step.rawValue <= coordinator.onboardingStep.rawValue
+                    let isCurrent = step == coordinator.onboardingStep
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(isReached ? SubghostTheme.accent : Color.white.opacity(0.10))
                         .frame(maxWidth: .infinity)
-                        .frame(height: 3)
+                        .frame(height: 4)
+                        .opacity(isCurrent || !isReached ? 1 : 0.48)
                 }
             }
+            .animation(SubghostTheme.hoverAnimation, value: coordinator.onboardingStep)
 
             onboardingStepContent
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(NotchVisualStyle.cardFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(NotchVisualStyle.cardBorder, lineWidth: 1)
-                )
+                .padding(14)
+                .notchCard(tier: .standard, cornerRadius: SubghostTheme.radiusCard)
 
             HStack {
                 Spacer()
@@ -1247,28 +1200,21 @@ struct NotchView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Text(coordinator.onboardingStep == .done ? "はじめる" : "次へ")
+                            .font(.system(size: 12, weight: .semibold))
                         Image(systemName: coordinator.onboardingStep == .done
-                              ? "sparkles"
+                              ? "checkmark"
                               : "arrow.right")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.system(size: 11, weight: .semibold))
                     }
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [NotchVisualStyle.accent, Color.blue.opacity(0.74)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                    )
-                    .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(
+                    NotchPrimaryButtonStyle(
+                        emphasis: .accent(SubghostTheme.accent),
+                        cornerRadius: SubghostTheme.radiusControl
+                    )
+                )
             }
         }
         .padding(.horizontal, NotchLayout.expandedHorizontalPadding)
@@ -1279,25 +1225,23 @@ struct NotchView: View {
     private var onboardingStepContent: some View {
         switch coordinator.onboardingStep {
         case .welcome:
-            HStack(spacing: 13) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(NotchVisualStyle.accent.opacity(0.13))
-                        .frame(width: 48, height: 48)
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .stroke(NotchVisualStyle.accent.opacity(0.22), lineWidth: 1)
-                        .frame(width: 48, height: 48)
-                    PixelGhostView(state: .completed, pixelSize: 3.2)
-                }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Subghostへようこそ")
-                        .font(.system(size: 14, weight: .semibold, design: .rounded))
-                        .foregroundStyle(NotchVisualStyle.primaryText)
+            HStack(alignment: .top, spacing: 14) {
+                GhostStageView(state: .completed, size: 52, pixelSize: 5)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("ノッチから AI CLI を見守る")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(SubghostTheme.textPrimary)
                         .accessibilityIdentifier("onboarding.title")
                     Text("AI CLIのタスクが作業途中か完了したかを、ノッチから静かに見守れます。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(NotchVisualStyle.secondaryText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(SubghostTheme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        onboardingCapabilityPill("5 CLI対応")
+                        onboardingCapabilityPill("ローカル完結")
+                        onboardingCapabilityPill("リアルタイム検知")
+                    }
+                    .padding(.top, 2)
                 }
             }
 
@@ -1305,82 +1249,119 @@ struct NotchView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("フック連携（推奨）")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text("有効にすると、画面の文字解析に頼らず正確に状態を検知できます。誤判定も無くなります。")
+                    .foregroundStyle(SubghostTheme.textPrimary)
+                Text("有効にすると、画面の文字解析に頼らず正確に状態を検知できます。")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.7))
-                ForEach(HookTarget.allCases) { target in
-                    onboardingHookRow(target)
+                    .foregroundStyle(SubghostTheme.textSecondary)
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(HookTarget.allCases) { target in
+                            onboardingHookRow(target)
+                        }
+                    }
                 }
+                .frame(maxHeight: 220)
             }
 
         case .permissions:
             VStack(alignment: .leading, spacing: 8) {
                 Text("完了通知")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text("作業中に別のアプリを使っていても、タスクが終了したことを通知できます。通知本文は初期設定では非表示です。")
+                    .foregroundStyle(SubghostTheme.textPrimary)
+                Text("作業中に別のアプリを使っていても、タスクが終了したことを通知できます。")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(SubghostTheme.textSecondary)
 
-                HStack(spacing: 8) {
-                    Image(systemName: "bell.badge.fill")
-                        .foregroundStyle(.green)
-                    Button("通知を有効にする") { coordinator.requestNotificationPermission() }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.8))
-                    Spacer()
+                Button {
+                    coordinator.requestNotificationPermission()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "bell.badge")
+                            .font(.system(size: 12, weight: .regular))
+                        Text("通知を有効にする")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
                 }
+                .buttonStyle(NotchSecondaryButtonStyle(cornerRadius: SubghostTheme.radiusControl))
+
                 if let message = coordinator.onboardingNotificationMessage {
                     Text(message)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.65))
+                        .font(.system(size: 11))
+                        .foregroundStyle(SubghostTheme.textSecondary)
                 }
                 Text("SubghostはCLIへの入力を一切送信しません。")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .font(.system(size: 11))
+                    .foregroundStyle(SubghostTheme.textMuted)
             }
 
         case .done:
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 Text("準備ができました")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(SubghostTheme.textPrimary)
                 Text("ノッチまたはメニューバーのゴーストアイコンから、いつでも設定を開けます。")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.7))
-                Text("\(HotkeyAction.showSessions.shortcutOrName) でセッション一覧を開閉できます。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(SubghostTheme.textSecondary)
+                HStack(spacing: 6) {
+                    KeycapView(label: HotkeyAction.showSessions.shortcutOrName)
+                    Text("でセッション一覧を開閉できます")
+                        .font(.system(size: 12))
+                        .foregroundStyle(SubghostTheme.textSecondary)
+                }
             }
         }
+    }
+
+    private func onboardingCapabilityPill(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(SubghostTheme.textSecondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(Capsule(style: .continuous).fill(Color.white.opacity(0.06)))
+            .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75))
     }
 
     private func onboardingHookRow(_ target: HookTarget) -> some View {
         let isOn = HookInstaller.isInstalled(target)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Image(systemName: isOn ? "checkmark.circle.fill" : "circle.dashed")
-                    .foregroundStyle(isOn ? .green : .white.opacity(0.4))
+                AgentBadgeIcon(agentID: target.rawValue, size: 16)
                 Text(target.displayName)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(SubghostTheme.textPrimary)
                 Spacer()
-                if !isOn {
-                    Button("有効にする") { coordinator.enableHookFromOnboarding(target) }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.12)))
+                if isOn {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(SubghostTheme.positive)
+                            .frame(width: 5, height: 5)
+                        Text("連携済み")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundStyle(SubghostTheme.positive)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule(style: .continuous).fill(SubghostTheme.positive.opacity(0.14)))
+                    .overlay(Capsule(style: .continuous).strokeBorder(SubghostTheme.positive.opacity(0.28), lineWidth: 0.75))
+                } else {
+                    Button {
+                        coordinator.enableHookFromOnboarding(target)
+                    } label: {
+                        Text("有効にする")
+                            .font(.system(size: 11, weight: .medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(NotchSecondaryButtonStyle(cornerRadius: SubghostTheme.radiusControl))
                 }
             }
             if let message = coordinator.onboardingHookMessage[target] {
                 Text(message)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.5))
+                    .font(.system(size: 11))
+                    .foregroundStyle(SubghostTheme.textMuted)
             }
         }
     }
@@ -1392,22 +1373,29 @@ struct NotchView: View {
     private var sleepContent: some View {
         let scheduler = coordinator.sleepScheduler
         let countdown = scheduler.countdown
+        let total = max(SleepPreferences.countdown, 1)
+        let fraction = countdown.map { min(max($0.remaining, 0), total) / total } ?? 0
 
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 12) {
             Color.clear.frame(height: topInset)   // ノッチ本体を避ける
 
             HStack(spacing: 8) {
-                Image(systemName: "moon.zzz.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color.purple)
+                Image(systemName: "moon.zzz")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(countdown?.isPaused == true ? SubghostTheme.textMuted : SubghostTheme.accent)
                 Text("まもなくスリープします")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(SubghostTheme.textPrimary)
                 Spacer()
                 if let countdown {
                     Text("\(Int(ceil(countdown.remaining))) 秒")
-                        .font(.system(size: 15, weight: .bold, design: .monospaced))
-                        .foregroundStyle(countdown.isPaused ? .white.opacity(0.5) : .white)
+                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(countdown.isPaused ? SubghostTheme.textMuted : SubghostTheme.textPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule(style: .continuous).fill(Color.white.opacity(0.08)))
+                        .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75))
                 }
             }
 
@@ -1415,25 +1403,31 @@ struct NotchView: View {
                 // 複数を予約していた場合は「すべて終わった」ことを明示する
                 Text(countdown.completionText)
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(SubghostTheme.textSecondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
 
-                ProgressView(
-                    value: min(max(countdown.remaining, 0), SleepPreferences.countdown),
-                    total: SleepPreferences.countdown
-                )
-                .tint(countdown.isPaused ? Color.gray : Color.purple)
+                GeometryReader { proxy in
+                    let activeWidth = max(0, proxy.size.width * fraction)
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.10))
+                        Rectangle()
+                            .fill(countdown.isPaused ? SubghostTheme.textMuted : SubghostTheme.accent)
+                            .frame(width: activeWidth)
+                    }
+                }
+                .frame(height: 6)
 
                 if let hold = countdown.holdMessage {
                     Label(hold, systemImage: "pause.circle")
                         .font(.system(size: 11))
-                        .foregroundStyle(.orange.opacity(0.9))
+                        .foregroundStyle(SubghostTheme.warning)
                 }
             } else if let message = scheduler.statusMessage {
                 Text(message)
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(SubghostTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -1443,25 +1437,26 @@ struct NotchView: View {
                 } label: {
                     Text("取り消す")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 14)
                         .padding(.vertical, 7)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.18)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(
+                    NotchPrimaryButtonStyle(
+                        emphasis: .accent(SubghostTheme.accent),
+                        cornerRadius: SubghostTheme.radiusControl
+                    )
+                )
                 .accessibilityHint("スリープをやめます。予約は残るので、次に完了したとき改めて確認します")
 
                 Button {
                     coordinator.cancelAllSleepReservations()
                 } label: {
                     Text("予約も解除")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.8))
+                        .font(.system(size: 12, weight: .medium))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.08)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NotchSecondaryButtonStyle(cornerRadius: SubghostTheme.radiusControl))
                 .accessibilityHint("スリープをやめ、この予約自体を取り消します")
 
                 Spacer()
@@ -1469,17 +1464,20 @@ struct NotchView: View {
                 Button {
                     coordinator.sleepImmediately()
                 } label: {
-                    Label("今すぐスリープ", systemImage: "moon.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.75))
+                    Label("今すぐスリープ", systemImage: "moon")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(SubghostTheme.textSecondary)
                 }
                 .buttonStyle(.plain)
                 .disabled(countdown == nil)
             }
 
-            Text("Esc でも取り消せます")
-                .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.5))
+            HStack(spacing: 4) {
+                KeycapView(label: "Esc")
+                Text("でも取り消せます")
+                    .font(.system(size: 11))
+                    .foregroundStyle(SubghostTheme.textMuted)
+            }
         }
         .padding(.horizontal, NotchLayout.expandedHorizontalPadding)
         .padding(.bottom, NotchLayout.expandedBottomPadding)
@@ -1500,28 +1498,6 @@ struct NotchView: View {
         return text
     }
 
-}
-
-/// ノッチ上の小さな操作を、同じ押下領域と視覚フィードバックへ揃える。
-private struct NotchToolbarButtonStyle: ButtonStyle {
-    var tint: Color = .white.opacity(0.78)
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(tint)
-            .frame(minWidth: 28, minHeight: 26)
-            .padding(.horizontal, 1)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(.white.opacity(configuration.isPressed ? 0.17 : 0.07))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(.white.opacity(configuration.isPressed ? 0.18 : 0.07), lineWidth: 1)
-            )
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .animation(.easeOut(duration: 0.09), value: configuration.isPressed)
-    }
 }
 
 // MARK: - セッション一覧の1行
@@ -1547,9 +1523,9 @@ struct SessionRow: View {
     /// このビューまで届かないため、押した結果をここへ写して表示に反映する。
     @State private var isMuted = false
 
-    private var mutedIconOpacity: Double {
-        if isMuted { return isMuteHovering ? 0.9 : 0.55 }
-        return isMuteHovering ? 0.95 : 0.35
+    private var mutedIconColor: Color {
+        if isMuted { return isMuteHovering ? SubghostTheme.textPrimary : SubghostTheme.textSecondary }
+        return isMuteHovering ? SubghostTheme.textPrimary : SubghostTheme.textMuted
     }
 
     /// 先頭に出す見出し。直近の用件は下の本文行へ分け、同じ文言を重複させない。
@@ -1558,104 +1534,112 @@ struct SessionRow: View {
     }
 
     var body: some View {
-        // 行全体の移動ボタンと、右側の補助操作を分けて配置する
-        HStack(alignment: .top, spacing: 6) {
-            Button(action: onJump) {
-                HStack(alignment: .top, spacing: 8) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(stateAccent.opacity(0.12))
-                            .frame(width: 32, height: 32)
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(stateAccent.opacity(0.20), lineWidth: 1)
-                            .frame(width: 32, height: 32)
-                        PixelGhostView(state: session.state, pixelSize: 2.4)
-                    }
+        let stateColor = SubghostTheme.color(for: session.state)
 
-                    VStack(alignment: .leading, spacing: 3) {
+        // 行全体の移動ボタンと、右側の補助操作を分けて配置する
+        HStack(alignment: .top, spacing: 8) {
+            Button(action: onJump) {
+                HStack(alignment: .top, spacing: 12) {
+                    GhostStageView(state: session.state, size: 40, pixelSize: 4)
+
+                    VStack(alignment: .leading, spacing: 4) {
                         // 1行目: 作業フォルダと更新時刻
-                        HStack(spacing: 6) {
+                        HStack(spacing: 8) {
                             Text(title)
-                                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                .foregroundStyle(NotchVisualStyle.primaryText)
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .foregroundStyle(SubghostTheme.textPrimary)
                                 .lineLimit(1)
                                 .layoutPriority(1)
                             Spacer(minLength: 4)
                             Text(elapsedText)
-                                .font(.system(size: 9, weight: .medium, design: .monospaced))
-                                .foregroundStyle(NotchVisualStyle.tertiaryText)
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(SubghostTheme.textMuted)
                         }
 
                         // 2行目: CLI、状態、実行環境
-                        HStack(spacing: 5) {
-                            TagBadge(text: session.info.profile.displayName, tint: agentTint)
-                            TagBadge(text: session.state.displayName, tint: stateTint)
+                        HStack(spacing: 8) {
+                            TagBadge(
+                                text: session.info.profile.displayName,
+                                style: .agent(session.info.profile.id)
+                            )
+                            TagBadge(
+                                text: session.state.displayName,
+                                style: .state(session.state)
+                            )
                             if let terminal = session.info.terminalName {
                                 Label(terminal, systemImage: "terminal")
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundStyle(NotchVisualStyle.tertiaryText)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(SubghostTheme.textMuted)
                                     .lineLimit(1)
                             }
                             // 予約中であることは行を見た時点で分かるようにする
                             if isSleepReserved {
-                                TagBadge(text: "完了後スリープ", tint: .purple.opacity(0.45))
+                                TagBadge(text: "スリープ予約", style: .sleep)
                             }
                         }
 
                         // 3行目: 直近のユーザー発言
                         if let prompt = session.lastUserPrompt, !prompt.isEmpty {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.turn.down.right")
-                                    .font(.system(size: 8, weight: .semibold))
-                                    .foregroundStyle(NotchVisualStyle.accent.opacity(0.85))
-                                Text(AppearancePreferences.maskedPreview(prompt))
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(NotchVisualStyle.secondaryText)
-                                    .lineLimit(1)
-                            }
+                            excerpt(AppearancePreferences.maskedPreview(prompt), symbol: "arrow.up.right")
                         }
 
-                        // 4行目: 直近のAIの返信（状態が読めなくても記録から出す）
-                        if let reply = secondaryText {
-                            Text(reply)
-                                .font(.system(size: 11))
-                                .foregroundStyle(NotchVisualStyle.tertiaryText)
-                                .lineLimit(1)
+                        // 4行目: 実行中ステップ、または直近のAIの返信（状態が読めなくても記録から出す）
+                        if session.state == .thinking,
+                           let step = session.currentStep,
+                           !step.isEmpty,
+                           !AppearancePreferences.hidePreviewText {
+                            HStack(spacing: 6) {
+                                LiveActivityBars(
+                                    color: SubghostTheme.accent,
+                                    barWidth: 1.8,
+                                    spacing: 1.3,
+                                    maxHeight: 8
+                                )
+                                Text(step)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(SubghostTheme.textPrimary)
+                                    .lineLimit(1)
+                            }
+                        } else if let reply = secondaryText {
+                            excerpt(reply, symbol: "arrow.down.left")
                         }
 
                         if let taskSummary {
                             HStack(spacing: 4) {
                                 Image(systemName: "checklist")
-                                    .font(.system(size: 8, weight: .semibold))
-                                    .foregroundStyle(.purple.opacity(0.85))
+                                    .font(.system(size: 10, weight: .regular))
+                                    .foregroundStyle(SubghostTheme.textMuted)
                                 Text(taskSummary)
                                     .font(.system(size: 10))
-                                    .foregroundStyle(NotchVisualStyle.tertiaryText)
+                                    .monospacedDigit()
+                                    .foregroundStyle(SubghostTheme.textMuted)
                                     .lineLimit(1)
                             }
                         }
 
                         if isActive && !session.taskList.isEmpty {
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: 4) {
                                 ForEach(Array(session.taskList.prefix(4))) { task in
-                                    HStack(spacing: 4) {
+                                    HStack(spacing: 6) {
                                         Image(systemName: task.status.systemImage)
-                                            .font(.system(size: 8, weight: .semibold))
-                                            .foregroundStyle(taskTint(task.status))
-                                            .frame(width: 11)
+                                            .font(.system(size: 11, weight: .regular))
+                                            .foregroundStyle(SubghostTheme.color(for: task.status))
+                                            .frame(width: 16, alignment: .center)
                                         Text(AppearancePreferences.maskedPreview(task.title))
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(NotchVisualStyle.secondaryText)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(SubghostTheme.textSecondary)
                                             .lineLimit(1)
                                     }
                                 }
                                 if session.taskList.count > 4 {
                                     Text("ほか \(session.taskList.count - 4) 件")
-                                        .font(.system(size: 9))
-                                        .foregroundStyle(NotchVisualStyle.tertiaryText)
+                                        .font(.system(size: 10))
+                                        .monospacedDigit()
+                                        .foregroundStyle(SubghostTheme.textMuted)
                                 }
                             }
-                            .padding(.top, 1)
+                            .padding(.top, 2)
                         }
                     }
                 }
@@ -1667,87 +1651,113 @@ struct SessionRow: View {
             .accessibilityLabel(rowAccessibilityLabel)
             .accessibilityHint("このセッションのターミナルのタブへ移動します")
 
-            // このセッションだけを黙らせる。設定を開かずに、うるさい1本を素早く止められる。
-            Button {
-                AppCoordinator.shared.sessionMutes.toggle(session.info)
-                isMuted = AppCoordinator.shared.sessionMutes.isMuted(session.info)
-            } label: {
-                Image(systemName: isMuted ? "bell.slash.fill" : "bell.fill")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(mutedIconOpacity))
-                    .frame(width: 28, height: 28)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(.white.opacity(isMuteHovering ? 0.2 : 0.07))
-                    )
-            }
-            .buttonStyle(.plain)
-            .onHover { isMuteHovering = $0 }
-            .help(isMuted ? "このセッションの知らせを再開する" : "このセッションだけ知らせを止める")
-            .accessibilityLabel(
-                isMuted
-                    ? "\(session.info.displayName) の知らせを再開する"
-                    : "\(session.info.displayName) の知らせを止める"
-            )
+            HStack(spacing: 4) {
+                // このセッションだけを黙らせる。設定を開かずに、うるさい1本を素早く止められる。
+                Button {
+                    AppCoordinator.shared.sessionMutes.toggle(session.info)
+                    isMuted = AppCoordinator.shared.sessionMutes.isMuted(session.info)
+                } label: {
+                    Image(systemName: isMuted ? "bell.slash" : "bell")
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(mutedIconColor)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
+                                .fill(isMuteHovering
+                                      ? Color.white.opacity(0.14)
+                                      : (isMuted ? Color.white.opacity(0.06) : Color.clear))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
+                                .strokeBorder(
+                                    isMuteHovering || isMuted ? Color.white.opacity(0.12) : Color.clear,
+                                    lineWidth: 0.75
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .animation(SubghostTheme.hoverAnimation, value: isMuteHovering)
+                .onHover { isMuteHovering = $0 }
+                .help(isMuted ? "このセッションの知らせを再開する" : "このセッションだけ知らせを止める")
+                .accessibilityLabel(
+                    isMuted
+                        ? "\(session.info.displayName) の知らせを再開する"
+                        : "\(session.info.displayName) の知らせを止める"
+                )
 
-            // 使い終わったセッションを一覧から片付ける。
-            // 監視専用なので、CLIプロセスそのものは操作しない。
-            Menu {
-                Button("一覧から隠す", action: onHide)
-                Button(
-                    isSleepReserved
-                        ? "完了後のスリープ予約を解除"
-                        : "このタスクが終わったらMacをスリープ",
-                    action: onToggleSleep
-                )
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(isHideHovering ? 0.95 : 0.35))
-                    .frame(width: 28, height: 28)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(.white.opacity(isHideHovering ? 0.2 : 0.07))
+                // 使い終わったセッションを一覧から片付ける。
+                // 監視専用なので、CLIプロセスそのものは操作しない。
+                Menu {
+                    Button("一覧から隠す", action: onHide)
+                    Button(
+                        isSleepReserved
+                            ? "完了後のスリープ予約を解除"
+                            : "このタスクが終わったらMacをスリープ",
+                        action: onToggleSleep
                     )
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(isHideHovering ? SubghostTheme.textPrimary : SubghostTheme.textMuted)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
+                                .fill(isHideHovering ? Color.white.opacity(0.14) : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
+                                .strokeBorder(
+                                    isHideHovering ? Color.white.opacity(0.12) : Color.clear,
+                                    lineWidth: 0.75
+                                )
+                        )
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 26, height: 26)
+                .animation(SubghostTheme.hoverAnimation, value: isHideHovering)
+                .onHover { isHideHovering = $0 }
+                .help("一覧から隠す・スリープ予約")
+                .accessibilityLabel("\(session.info.displayName) を一覧から片付ける")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .frame(width: 28, height: 28)
-            .onHover { isHideHovering = $0 }
-            .help("このセッションを一覧から片付ける")
-            .accessibilityLabel("\(session.info.displayName) を一覧から片付ける")
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: isActive
-                            ? [NotchVisualStyle.selectedFill, .white.opacity(0.055)]
-                            : [.white.opacity(isHovering ? 0.11 : 0.045), .white.opacity(0.03)],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(
+            minHeight: NotchLayout.sessionRowEstimatedHeight - NotchLayout.sessionRowSpacing,
+            alignment: .topLeading
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .stroke(
-                    isActive ? NotchVisualStyle.selectedBorder : NotchVisualStyle.cardBorder,
-                    lineWidth: 1
-                )
+        .notchCard(
+            tier: isActive || isHovering ? .elevated : .standard,
+            emphasized: isActive
         )
-        .overlay(alignment: .leading) {
-            Capsule()
-                .fill(NotchVisualStyle.accent)
-                .frame(width: 3, height: 28)
-                .padding(.leading, 2)
-                .opacity(isActive ? 1 : 0)
+        .overlay(alignment: .topLeading) {
+            if isActive {
+                Rectangle()
+                    .fill(stateColor)
+                    .frame(width: 2, height: 28)
+                    .padding(.top, 15)
+                    .padding(.leading, 4)
+                    .allowsHitTesting(false)
+            }
         }
+        .animation(SubghostTheme.hoverAnimation, value: isHovering)
         .onHover { isHovering = $0 }
         // 一覧を開き直すたびに、実際のミュート状態へ表示を合わせる
         .onAppear { isMuted = AppCoordinator.shared.sessionMutes.isMuted(session.info) }
+    }
+
+    private func excerpt(_ text: String, symbol: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol)
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(SubghostTheme.textMuted)
+                .frame(width: 12)
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(SubghostTheme.textSecondary)
+                .lineLimit(1)
+        }
     }
 
     /// 行全体をひとまとまりで読み上げるための文言
@@ -1768,33 +1778,6 @@ struct SessionRow: View {
         return parts.joined(separator: "、")
     }
 
-    /// CLIごとに色を変えて見分けやすくする
-    private var agentTint: Color {
-        switch session.info.profile.id {
-        case "claude": return Color.orange.opacity(0.35)
-        case "codex": return Color.blue.opacity(0.4)
-        default: return Color.green.opacity(0.35)
-        }
-    }
-
-    private var stateTint: Color {
-        switch session.state {
-        case .idle: return Color.gray.opacity(0.3)
-        case .thinking: return Color.blue.opacity(0.55)
-        case .completed: return Color.green.opacity(0.45)
-        case .error: return Color.red.opacity(0.5)
-        }
-    }
-
-    private var stateAccent: Color {
-        switch session.state {
-        case .idle: return .gray
-        case .thinking: return NotchVisualStyle.accent
-        case .completed: return .green
-        case .error: return .red
-        }
-    }
-
     /// 3行目: 直近のAIの返信。状態が読めなくても記録から出す。
     private var secondaryText: String? {
         if let line = session.preview.first(where: { !$0.isEmpty }) {
@@ -1803,24 +1786,13 @@ struct SessionRow: View {
         if let reply = session.lastReply, !reply.isEmpty {
             return AppearancePreferences.maskedPreview(reply)
         }
-        // 返信がまだ無いときは、フックから受信した状態を出す
-        return session.state.displayName
+        return nil
     }
 
     private var taskSummary: String? {
         guard !session.taskList.isEmpty else { return nil }
         let completed = session.taskList.filter { $0.status == .completed }.count
         return "AIタスク \(completed)/\(session.taskList.count) 完了"
-    }
-
-    private func taskTint(_ status: AITaskStatus) -> Color {
-        switch status {
-        case .pending: return .white.opacity(0.55)
-        case .inProgress: return NotchVisualStyle.accent
-        case .completed: return .green
-        case .blocked: return .orange
-        case .cancelled: return .red.opacity(0.8)
-        }
     }
 
     /// 最後の動きからの経過時間
@@ -1834,19 +1806,79 @@ struct SessionRow: View {
     }
 }
 
-/// 角丸の小さなラベル
+/// CLI やセッションの状態を示す小さなラベル。
 struct TagBadge: View {
+    enum Style {
+        case neutral
+        case agent(String)
+        case state(AIState)
+        case sleep
+    }
+
     let text: String
-    let tint: Color
+    var style: Style = .neutral
+
+    private var hasStatusBackground: Bool {
+        switch style {
+        case .state, .sleep: return true
+        case .neutral, .agent: return false
+        }
+    }
+
+    private var textColor: Color {
+        switch style {
+        case .neutral: return SubghostTheme.textSecondary
+        case .agent: return SubghostTheme.textSecondary
+        case .state(let state):
+            switch state {
+            case .thinking: return SubghostTheme.accent
+            case .completed: return SubghostTheme.positive
+            case .error: return SubghostTheme.negative
+            case .idle: return SubghostTheme.textMuted
+            }
+        case .sleep: return SubghostTheme.accent
+        }
+    }
 
     var body: some View {
-        Text(text)
-            .font(.system(size: 9, weight: .semibold, design: .rounded))
-            .foregroundStyle(.white.opacity(0.85))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
-            .background(Capsule().fill(tint))
-            .overlay(Capsule().stroke(.white.opacity(0.07), lineWidth: 1))
+        let shape = RoundedRectangle(cornerRadius: SubghostTheme.radiusMicro, style: .continuous)
+
+        HStack(spacing: 4) {
+            switch style {
+            case .agent(let agentID):
+                AgentIconView(agentID: agentID, pixelSize: 2)
+            case .state(let state):
+                if state == .thinking {
+                    LiveActivityBars(
+                        color: textColor,
+                        barWidth: 1.5,
+                        spacing: 1.2,
+                        maxHeight: 7
+                    )
+                } else {
+                    Rectangle()
+                        .fill(textColor)
+                        .frame(width: 4, height: 4)
+                }
+            case .sleep:
+                Image(systemName: "moon.zzz")
+                    .font(.system(size: 8.5, weight: .medium))
+            case .neutral:
+                EmptyView()
+            }
+
+            Text(text)
+                .font(.system(size: 10.5, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(textColor)
+        .padding(.horizontal, hasStatusBackground ? 5 : 0)
+        .padding(.vertical, 2)
+        .background {
+            if hasStatusBackground {
+                shape.fill(textColor.opacity(0.12))
+            }
+        }
     }
 }
 
@@ -1855,43 +1887,71 @@ private struct ActivityRow: View {
     let hasLiveSession: Bool
     let onOpen: () -> Void
 
+    @State private var isHovering = false
+
     var body: some View {
         Button(action: onOpen) {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 AgentBadgeIcon(agentID: entry.agentID, size: 24)
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
+                        if !entry.isRead {
+                            Circle()
+                                .fill(tint)
+                                .frame(width: 5, height: 5)
+                        }
                         Label(entry.kind.displayName, systemImage: iconName)
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(tint)
                         Text(entry.sessionName)
                             .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.5))
+                            .foregroundStyle(SubghostTheme.textMuted)
                         Spacer()
                         Text(entry.createdAt, style: .relative)
                             .font(.system(size: 10))
-                            .foregroundStyle(.white.opacity(0.6))
+                            .monospacedDigit()
+                            .foregroundStyle(SubghostTheme.textMuted)
                     }
                     Text(entry.summary.isEmpty ? entry.agentName : entry.summary)
                         .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.78))
+                        .foregroundStyle(SubghostTheme.textSecondary)
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         // 終了済みでも内容は読めるべきなので、選択とコピーを許可する。
                         .textSelection(.enabled)
                 }
 
-                Text(hasLiveSession ? "開く" : "終了済み")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.white.opacity(hasLiveSession ? 0.75 : 0.55))
+                if hasLiveSession {
+                    Text("開く")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(isHovering ? SubghostTheme.textPrimary : SubghostTheme.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color.white.opacity(isHovering ? 0.14 : 0.07))
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(Color.white.opacity(isHovering ? 0.20 : 0.10), lineWidth: 0.75)
+                        )
+                } else {
+                    Text("終了済み")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(SubghostTheme.textMuted)
+                }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(.white.opacity(entry.isRead ? 0.04 : 0.09))
+            .notchCard(
+                tier: (!entry.isRead || isHovering) ? .elevated : .standard,
+                cornerRadius: SubghostTheme.radiusCard,
+                accent: !entry.isRead ? tint : nil,
+                emphasized: !entry.isRead
             )
+            .animation(SubghostTheme.hoverAnimation, value: isHovering)
+            .onHover { isHovering = $0 }
         }
         .buttonStyle(.plain)
         // 以前は .disabled(!hasLiveSession) で行全体を無効化しており、
@@ -1914,20 +1974,20 @@ private struct ActivityRow: View {
 
     private var iconName: String {
         switch entry.kind {
-        case .completed: return "checkmark.circle.fill"
-        case .error: return "exclamationmark.triangle.fill"
+        case .completed: return "checkmark.circle"
+        case .error: return "exclamationmark.triangle"
         }
     }
 
     private var tint: Color {
         switch entry.kind {
-        case .completed: return .green
-        case .error: return .red
+        case .completed: return SubghostTheme.positive
+        case .error: return SubghostTheme.negative
         }
     }
 }
 
-// MARK: - 状態ドット (設計書 4.1: グレー/青パルス/緑/赤)
+// MARK: - 状態ドット
 
 struct StateDot: View {
     let state: AIState
@@ -1938,77 +1998,94 @@ struct StateDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var color: Color {
-        switch state {
-        case .idle: return .gray
-        case .thinking: return .blue
-        case .completed: return .green
-        case .error: return .red
-        }
+        SubghostTheme.color(for: state)
     }
 
     /// 点滅を止めている間も「注意が必要」と分かるよう、リングで強調する。
     private var shouldPulse: Bool { pulsing && !reduceMotion }
 
-    var body: some View {
+    private var baseDot: some View {
         Circle()
             .fill(color)
             .frame(width: size, height: size)
-            .phaseAnimator([1.0, 0.35]) { view, phase in
-                view.opacity(shouldPulse ? phase : 1)
-            } animation: { _ in
-                .easeInOut(duration: 0.7)
+    }
+
+    var body: some View {
+        Group {
+            if shouldPulse {
+                baseDot
+                    .phaseAnimator([1.0, 0.35]) { view, phase in
+                        view.opacity(phase)
+                    } animation: { _ in
+                        .easeInOut(duration: 0.7)
+                    }
+            } else {
+                baseDot
             }
-            .overlay {
-                if pulsing, reduceMotion {
-                    Circle()
-                        .stroke(color, lineWidth: max(1, size * 0.18))
-                        .padding(-max(1.5, size * 0.28))
-                }
+        }
+        .overlay {
+            if pulsing, reduceMotion {
+                Circle()
+                    .stroke(color, lineWidth: max(1, size * 0.18))
+                    .padding(-max(1.5, size * 0.28))
             }
-            .shadow(color: color.opacity(0.7), radius: shouldPulse ? 4 : 2)
-            // 単独では意味を持たないため、既定では装飾扱い。
-            // 状態を伝える必要がある箇所では呼び出し側がラベルを付ける。
-            .accessibilityHidden(true)
+        }
+        // 単独では意味を持たないため、既定では装飾扱い。
+        // 状態を伝える必要がある箇所では呼び出し側がラベルを付ける。
+        .accessibilityHidden(true)
     }
 }
 
 
 // MARK: - 使用量の表示
 
-/// レート制限の消費率を "5h 68% 48m | 7d 40% 6h48m" の形で出す
+/// レート制限の消費率を精密ゲージ付きで出す
 struct UsageBadge: View {
     let usage: UsageStats
     /// 黒いノッチ面の上に置く場合は true。
     /// ポップオーバーのような明るい背景では、白のハードコードでは読めなくなるため
-    /// システム色へ切り替える。（以前は colorScheme を切り替えていたが、
-    /// `.white` は colorScheme に反応しないため明背景でほぼ不可視だった）
+    /// システム色へ切り替える。
     var onDarkBackground = true
     /// メニューバー帯では横幅を抑え、残り時間はヘルプと読み上げだけで伝える。
     var showsRemainingTime = true
+    /// 黒いノッチ上で計器のくぼみを描くか。
+    var showsContainer = true
 
     private var labelColor: Color {
-        onDarkBackground ? .white.opacity(0.7) : .secondary
+        onDarkBackground ? SubghostTheme.textSecondary : .secondary
     }
 
     private var mutedColor: Color {
-        onDarkBackground ? .white.opacity(0.6) : .secondary
+        onDarkBackground ? SubghostTheme.textMuted : .secondary
     }
 
-    var body: some View {
+    private var content: some View {
         HStack(spacing: 6) {
-            // どのCLIの使用量かを、そのAIアプリの公式アイコンで示す（左）
-            AgentBadgeIcon(agentID: usage.agentID, size: 14)
+            AgentIconView(agentID: usage.agentID, pixelSize: 2)
             if let window = usage.fiveHour {
                 windowView(label: "5h", window: window)
             }
             if usage.fiveHour != nil, usage.sevenDay != nil {
-                Text("|")
-                    .font(.system(size: 10))
-                    .foregroundStyle(onDarkBackground ? .white.opacity(0.45) : .secondary)
+                Rectangle()
+                    .fill(onDarkBackground ? Color.white.opacity(0.14) : Color.primary.opacity(0.12))
+                    .frame(width: 1, height: 10)
                     .accessibilityHidden(true)
             }
             if let window = usage.sevenDay {
                 windowView(label: "7d", window: window)
+            }
+        }
+    }
+
+    var body: some View {
+        Group {
+            if onDarkBackground && showsContainer {
+                content
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .notchCard(tier: .recessed, cornerRadius: SubghostTheme.radiusMicro)
+            } else {
+                content
             }
         }
         .help("\(agentLabel) のレート制限の消費率と、リセットまでの残り時間")
@@ -2034,16 +2111,28 @@ struct UsageBadge: View {
     }
 
     private func windowView(label: String, window: UsageWindow) -> some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 4) {
             Text(label)
-                .font(.system(size: 10, weight: .medium))
+                .font(.system(size: 10, weight: .regular))
                 .foregroundStyle(labelColor)
+
+            PixelMeter(
+                fraction: window.usedPercent / 100,
+                segments: 5,
+                tint: meterColor(for: window),
+                track: onDarkBackground ? .white.opacity(0.15) : .primary.opacity(0.13)
+            )
+            .frame(width: 16, height: 4)
+
             Text("\(Int(window.usedPercent.rounded()))%")
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .monospacedDigit()
                 .foregroundStyle(color(for: window))
+
             if showsRemainingTime, let remaining = window.remainingText() {
                 Text(remaining)
-                    .font(.system(size: 10))
+                    .font(.system(size: 10, weight: .regular, design: .monospaced))
+                    .monospacedDigit()
                     .foregroundStyle(mutedColor)
             }
         }
@@ -2053,15 +2142,24 @@ struct UsageBadge: View {
         switch usage.agentID {
         case "claude": return "Claude"
         case "codex": return "Codex"
+        case "antigravity": return "Antigravity"
+        case "gemini": return "Gemini CLI"
+        case "copilot": return "Copilot CLI"
         default: return usage.agentID
         }
     }
 
-    /// 残りが少ないほど強い色にする
+    /// しきい値未満は落ち着いたニュートラルに保ち、警告・危険域だけ色を立てる
     private func color(for window: UsageWindow) -> Color {
-        if window.isCritical { return .red }
-        if window.isWarning { return .orange }
-        return .green
+        if window.isCritical { return SubghostTheme.negative }
+        if window.isWarning { return SubghostTheme.warning }
+        return onDarkBackground ? SubghostTheme.textPrimary : .primary
+    }
+
+    private func meterColor(for window: UsageWindow) -> Color {
+        if window.isCritical { return SubghostTheme.negative }
+        if window.isWarning { return SubghostTheme.warning }
+        return onDarkBackground ? SubghostTheme.accent : Color.accentColor
     }
 }
 
@@ -2077,20 +2175,66 @@ struct UsagePopover: View {
             Text("AIごとの使用量")
                 .font(.system(size: 12, weight: .semibold))
             ForEach(items, id: \.agentID) { usage in
-                HStack(spacing: 8) {
-                    AgentBadgeIcon(agentID: usage.agentID, size: 16)
-                    Text(agentLabel(usage.agentID))
-                        .font(.system(size: 12, weight: .medium))
-                        .frame(width: 84, alignment: .leading)
-                    UsageBadge(usage: usage, onDarkBackground: false)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        AgentBadgeIcon(agentID: usage.agentID, size: 15)
+                        Text(agentLabel(usage.agentID))
+                            .font(.system(size: 12, weight: .semibold))
+                        Spacer()
+                    }
+                    if let window = usage.fiveHour {
+                        windowDetailRow(label: "5時間枠", window: window)
+                    }
+                    if let window = usage.sevenDay {
+                        windowDetailRow(label: "7日枠", window: window)
+                    }
                 }
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
+                        .fill(Color.primary.opacity(0.05))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                )
             }
             Text("最後に使ったAIの使用量をノッチに表示しています")
-                .font(.system(size: 10))
+                .font(.system(size: 11))
                 .foregroundStyle(.secondary)
         }
         .padding(14)
-        .frame(minWidth: 280)
+        .frame(minWidth: 290)
+    }
+
+    private func windowDetailRow(label: String, window: UsageWindow) -> some View {
+        let tint: Color = window.isCritical
+            ? SubghostTheme.negative
+            : (window.isWarning ? SubghostTheme.warning : Color.accentColor)
+
+        return HStack(spacing: 8) {
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(width: 48, alignment: .leading)
+
+            PixelMeter(fraction: window.usedPercent / 100, segments: 16, tint: tint, track: .primary.opacity(0.13))
+            .frame(width: 96, height: 6)
+
+            Text("\(Int(window.usedPercent.rounded()))%")
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(window.isCritical || window.isWarning ? tint : .primary)
+                .frame(width: 34, alignment: .trailing)
+
+            if let remaining = window.remainingText() {
+                Text(remaining)
+                    .font(.system(size: 10, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 36, alignment: .trailing)
+            }
+        }
     }
 
     private func agentLabel(_ id: String) -> String {
@@ -2098,6 +2242,8 @@ struct UsagePopover: View {
         case "claude": return "Claude"
         case "codex": return "Codex"
         case "antigravity": return "Antigravity"
+        case "gemini": return "Gemini CLI"
+        case "copilot": return "Copilot CLI"
         default: return id
         }
     }

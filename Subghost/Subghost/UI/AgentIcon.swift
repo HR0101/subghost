@@ -21,6 +21,8 @@ enum AgentAppIcon {
         "claude": ["com.anthropic.claudefordesktop", "com.anthropic.claude"],
         "codex": ["com.openai.codex", "com.openai.chat"],
         "antigravity": ["com.google.antigravity"],
+        "gemini": ["com.google.gemini"],
+        "copilot": ["com.github.copilot"],
     ]
 
     /// 一度解決したアイコンは使い回す（毎描画でディスク検索しない）

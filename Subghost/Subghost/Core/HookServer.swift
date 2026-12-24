@@ -24,6 +24,38 @@ nonisolated struct HookRequest: Sendable {
     let tty: String?            // ブリッジが付けるヘッダ由来。取れないこともある。
     let pid: Int32?             // CLI本体のpid。ttyより確実にセッションを特定できる。
     let body: Data
+    let fallbackEvent: String?
+    let termProgram: String?
+    let bundleID: String?
+    let entrypoint: String?
+    let fallbackCwd: String?
+    let fallbackSessionID: String?
+
+    init(
+        path: String,
+        source: String,
+        tty: String?,
+        pid: Int32?,
+        body: Data,
+        fallbackEvent: String? = nil,
+        termProgram: String? = nil,
+        bundleID: String? = nil,
+        entrypoint: String? = nil,
+        fallbackCwd: String? = nil,
+        fallbackSessionID: String? = nil
+    ) {
+        self.path = path
+        self.source = source
+        self.tty = tty
+        self.pid = pid
+        self.body = body
+        self.fallbackEvent = fallbackEvent
+        self.termProgram = termProgram
+        self.bundleID = bundleID
+        self.entrypoint = entrypoint
+        self.fallbackCwd = fallbackCwd
+        self.fallbackSessionID = fallbackSessionID
+    }
 
     /// ttyの表記ゆれを吸収する（"ttys003" → "/dev/ttys003"）
     static func normalizeTTY(_ raw: String?) -> String? {
@@ -35,6 +67,16 @@ nonisolated struct HookRequest: Sendable {
               device.unicodeScalars.allSatisfy(CharacterSet.alphanumerics.contains)
         else { return nil }
         return "/dev/" + device
+    }
+
+    /// ブリッジヘッダの制御文字・過度な長さを防ぐ
+    static func sanitizeHeader(_ raw: String?, maxLength: Int = 128) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "unknown", trimmed.count <= maxLength else { return nil }
+        guard trimmed.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
+        else { return nil }
+        return trimmed
     }
 }
 
@@ -97,9 +139,13 @@ final class HookServer: @unchecked Sendable {
     /// 受信ハンドラ。応答は Connection 経由で任意のタイミングに返す。
     var onRequest: ((HookRequest, Connection) -> Void)?
 
+    private static let maxConnections = 32
+
     private var listenFD: Int32 = -1
     private var thread: Thread?
     private let socketPath: String
+    private let connectionLock = NSLock()
+    private var connectionCount = 0
 
     init(socketPath: String) {
         self.socketPath = socketPath
@@ -173,10 +219,29 @@ final class HookServer: @unchecked Sendable {
         while listenFD >= 0 {
             let clientFD = accept(listenFD, nil, nil)
             guard clientFD >= 0 else {
-                // stop() でリスナを閉じた場合もここに来る
+                // stop() でリスナを閉じた場合もここに来る。
+                // 一時的なエラーでサーバを恒久停止させない。
                 if listenFD < 0 { return }
-                if errno == EINTR { continue }
-                return
+                let err = errno
+                if err == EBADF || err == EINVAL || err == ENOTSOCK { return }
+                if err != EINTR && err != ECONNABORTED { usleep(100_000) }
+                continue
+            }
+            // 同一ユーザからの接続のみ許可する（getpeereid）
+            var euid: uid_t = 0
+            var egid: gid_t = 0
+            guard getpeereid(clientFD, &euid, &egid) == 0, euid == getuid() else {
+                close(clientFD)
+                continue
+            }
+            // 同時接続数の上限を超えてスレッドを増やさない
+            connectionLock.lock()
+            let currentCount = connectionCount
+            if currentCount < Self.maxConnections { connectionCount += 1 }
+            connectionLock.unlock()
+            guard currentCount < Self.maxConnections else {
+                close(clientFD)
+                continue
             }
             // 相手が途中で切断してもSIGPIPEでアプリ全体を終了させない。
             var enabled: Int32 = 1
@@ -198,6 +263,11 @@ final class HookServer: @unchecked Sendable {
     }
 
     private func handle(clientFD: Int32) {
+        defer {
+            connectionLock.lock()
+            connectionCount = max(connectionCount - 1, 0)
+            connectionLock.unlock()
+        }
         let connection = Connection(fd: clientFD)
         guard let raw = Self.readRequest(fd: clientFD) else {
             connection.respondPassthrough()
@@ -212,7 +282,13 @@ final class HookServer: @unchecked Sendable {
             source: parsed.query["source"] ?? "unknown",
             tty: HookRequest.normalizeTTY(parsed.headers["x-subghost-tty"]),
             pid: parsed.headers["x-subghost-pid"].flatMap { Int32($0) }.flatMap { $0 > 0 ? $0 : nil },
-            body: parsed.body
+            body: parsed.body,
+            fallbackEvent: HookRequest.sanitizeHeader(parsed.headers["x-subghost-event"]),
+            termProgram: HookRequest.sanitizeHeader(parsed.headers["x-subghost-term-program"]),
+            bundleID: HookRequest.sanitizeHeader(parsed.headers["x-subghost-bundle-id"]),
+            entrypoint: HookRequest.sanitizeHeader(parsed.headers["x-subghost-entrypoint"]),
+            fallbackCwd: HookRequest.sanitizeHeader(parsed.headers["x-subghost-cwd"], maxLength: 512),
+            fallbackSessionID: HookRequest.sanitizeHeader(parsed.headers["x-subghost-session-id"])
         )
         guard let onRequest else {
             connection.respondPassthrough()

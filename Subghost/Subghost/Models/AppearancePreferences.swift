@@ -59,21 +59,9 @@ nonisolated enum AppearancePreferences {
 
     // MARK: - 角丸
 
-    // 外枠だけがCTAより過度に丸くならないよう、ノッチらしい連続感を残しつつ
-    // 内側カード（8〜10pt）との段差が大きくなりすぎない既定値にする。
-    static let defaultExpandedCornerRadius: Double = 18
-    static var expandedCornerRadiusRange: ClosedRange<Double> { 8...44 }
-
-    /// 展開したときの下側の角丸。
-    static var expandedCornerRadius: CGFloat {
-        CGFloat(clamp(
-            NotchPreferences.number(
-                forKey: expandedCornerRadiusKey,
-                default: defaultExpandedCornerRadius
-            ),
-            to: expandedCornerRadiusRange
-        ))
-    }
+    /// コンパクト時と展開時で共有する下側の角丸。
+    static let defaultCornerRadius: Double = 12
+    static let cornerRadiusRange: ClosedRange<Double> = 8...44
 
     // MARK: - プライバシー
 

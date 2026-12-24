@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		B2C6624039B049FD9C093593 /* ConfettiSwiftUI in Frameworks */ = {isa = PBXBuildFile; productRef = B2C6624239B049FD9C093593 /* ConfettiSwiftUI */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		79CDA663300867D600785BEF /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -52,6 +56,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B2C6624039B049FD9C093593 /* ConfettiSwiftUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -112,6 +117,7 @@
 			);
 			name = Subghost;
 			packageProductDependencies = (
+				B2C6624239B049FD9C093593 /* ConfettiSwiftUI */,
 			);
 			productName = Subghost;
 			productReference = 79CDA653300867D400785BEF /* Subghost.app */;
@@ -195,6 +201,9 @@
 			);
 			mainGroup = 79CDA64A300867D400785BEF;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				B2C6624139B049FD9C093593 /* XCRemoteSwiftPackageReference "ConfettiSwiftUI" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 79CDA654300867D400785BEF /* Products */;
 			projectDirPath = "";
@@ -267,6 +276,25 @@
 			targetProxy = 79CDA66D300867D600785BEF /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		B2C6624139B049FD9C093593 /* XCRemoteSwiftPackageReference "ConfettiSwiftUI" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/simibac/ConfettiSwiftUI.git";
+			requirement = {
+				kind = exactVersion;
+				version = 3.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		B2C6624239B049FD9C093593 /* ConfettiSwiftUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B2C6624139B049FD9C093593 /* XCRemoteSwiftPackageReference "ConfettiSwiftUI" */;
+			productName = ConfettiSwiftUI;
+		};
+/* End XCSwiftPackageProductDependency section */
 
 /* Begin XCBuildConfiguration section */
 		79CDA674300867D600785BEF /* Debug */ = {

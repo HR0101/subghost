@@ -56,35 +56,45 @@ struct SettingsView: View {
     @State private var selection: SettingsPage = .general
 
     var body: some View {
+        let watcher = AppCoordinator.shared.watcher
+        let sessionCount = watcher.sessions.count
+        let headerGhostState = watcher.activeSession?.state ?? .completed
+        let dotState: AIState = watcher.activeSession?.state ?? (sessionCount > 0 ? .completed : .idle)
+
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                HStack(spacing: 11) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color.accentColor.opacity(0.24),
-                                        Color.purple.opacity(0.14),
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                            .frame(width: 42, height: 42)
-                        PixelGhostView(state: .completed, pixelSize: 3)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 12) {
+                    GhostStageView(
+                        state: headerGhostState,
+                        size: 44,
+                        pixelSize: 4
+                    )
+
+                    VStack(alignment: .leading, spacing: 3) {
                         Text("Subghost")
-                            .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        Text("AI CLI Monitor")
-                            .font(.system(size: 10, weight: .medium, design: .rounded))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 16, weight: .semibold, design: .rounded))
+
+                        HStack(spacing: 5) {
+                            if sessionCount > 0 {
+                                StateDot(state: dotState, pulsing: false, size: 6)
+                                Text("監視中 · \(sessionCount)件")
+                                    .font(.system(size: 11))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Rectangle()
+                                    .fill(Color.secondary.opacity(0.45))
+                                    .frame(width: 4, height: 4)
+                                Text("待機中")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     Spacer()
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 14)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 20)
                 .accessibilityElement(children: .combine)
 
                 Divider()
@@ -108,8 +118,8 @@ struct SettingsView: View {
                 }
                 .listStyle(.sidebar)
             }
-            .frame(width: 216)
-            .background(.ultraThinMaterial)
+            .frame(width: 224)
+            .background(Color(nsColor: .underPageBackgroundColor))
 
             Divider()
 
@@ -137,14 +147,20 @@ struct SettingsView: View {
         // 固定サイズだと、システムの文字サイズを大きくした環境で内容が見切れる。
         // 既定の大きさは保ちつつ、ユーザーがリサイズできるようにする。
         .frame(
-            minWidth: 700, idealWidth: 920, maxWidth: .infinity,
+            minWidth: 720, idealWidth: 920, maxWidth: .infinity,
             minHeight: 480, idealHeight: 680, maxHeight: .infinity
         )
     }
 
     private func settingsLink(_ page: SettingsPage) -> some View {
-        Label(page.title, systemImage: page.systemImage)
-            .tag(page)
+        Label {
+            Text(page.title)
+        } icon: {
+            Image(systemName: page.systemImage)
+                .imageScale(.medium)
+        }
+        .padding(.vertical, 2)
+        .tag(page)
     }
 }
 
@@ -178,7 +194,7 @@ private enum SettingsPage: Hashable {
         case .general: return "起動、表示、セッション監視の基本設定"
         case .alerts: return "完了やエラーの通知方法を調整"
         case .appearance: return "ノッチの形、濃さ、アニメーションを調整"
-        case .integration: return "Claude CodeとCodex CLIの監視フックを管理"
+        case .integration: return "Claude Code・Codex・Antigravity・Gemini・Copilot の監視フックを管理"
         case .shortcuts: return "よく使う操作へキーボードを割り当て"
         case .data: return "履歴、プライバシー、設定ファイルを管理"
         case .diagnostics: return "監視状態とローカル連携の問題を確認"
@@ -189,15 +205,15 @@ private enum SettingsPage: Hashable {
 
     var systemImage: String {
         switch self {
-        case .general: return "gearshape.fill"
-        case .alerts: return "bell.badge.fill"
-        case .appearance: return "paintbrush.fill"
-        case .integration: return "puzzlepiece.extension.fill"
-        case .shortcuts: return "keyboard.fill"
+        case .general: return "gearshape"
+        case .alerts: return "bell.badge"
+        case .appearance: return "paintbrush"
+        case .integration: return "puzzlepiece.extension"
+        case .shortcuts: return "keyboard"
         case .data: return "clock.arrow.circlepath"
         case .diagnostics: return "stethoscope"
-        case .setup: return "wrench.and.screwdriver.fill"
-        case .information: return "info.circle.fill"
+        case .setup: return "wrench.and.screwdriver"
+        case .information: return "info.circle"
         }
     }
 }
@@ -206,28 +222,70 @@ private struct SettingsPageHeader: View {
     let page: SettingsPage
 
     var body: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.12))
-                    .frame(width: 40, height: 40)
-                Image(systemName: page.systemImage)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-            }
-            VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(page.title)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 22, weight: .semibold, design: .rounded))
                 Text(page.subtitle)
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer()
+
+            Spacer(minLength: 8)
+
+            SettingsHeaderStatusChip(page: page)
         }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 18)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct SettingsHeaderStatusChip: View {
+    let page: SettingsPage
+
+    @AppStorage(AppearancePreferences.panelOpacityKey)
+    private var panelOpacity = AppearancePreferences.defaultPanelOpacity
+    @AppStorage(AppearancePreferences.expandedCornerRadiusKey)
+    private var cornerRadius = AppearancePreferences.defaultCornerRadius
+
+    var body: some View {
+        switch page {
+        case .integration:
+            let installedCount = HookTarget.allCases.filter { HookInstaller.isInstalled($0) }.count
+            chip {
+                Rectangle()
+                    .fill(installedCount > 0 ? SubghostTheme.positive : Color.secondary.opacity(0.5))
+                    .frame(width: 4, height: 4)
+                Text("\(installedCount) / \(HookTarget.allCases.count) 連携済み")
+            }
+        case .appearance:
+            let compactHeight = AppCoordinator.shared.notchMetrics?.topInset ?? NotchMetrics.fallbackMenuBarHeight
+            let displayedRadius = NotchLayout.cornerRadius(cornerRadius, compactHeight: compactHeight)
+            chip {
+                Text("不透明度 \(Int((panelOpacity * 100).rounded()))% · 角丸 \(Int(displayedRadius.rounded()))pt")
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func chip<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 6) {
+            content()
+        }
+        .font(.system(size: 11, weight: .medium))
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
+                .fill(Color.primary.opacity(0.06))
+        )
     }
 }
 
@@ -270,7 +328,7 @@ private struct GeneralSettingsView: View {
 
             Section("展開") {
                 Toggle("ホバーでノッチを展開", isOn: $hoverExpansionEnabled)
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("展開までの待ち時間")
                         Spacer()
@@ -281,7 +339,7 @@ private struct GeneralSettingsView: View {
                     Slider(value: $hoverDelay, in: 0...1.0, step: 0.05)
                         .disabled(!hoverExpansionEnabled)
                 }
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("展開アニメーション時間")
                         Spacer()
@@ -316,7 +374,10 @@ private struct GeneralSettingsView: View {
                     in: NotchPreferences.inactiveSessionThresholdRange,
                     step: 300
                 ) {
-                    Text("動きが無いとみなすまで: \(Int(inactiveSessionThreshold / 60)) 分")
+                    LabeledContent("動きが無いとみなすまで") {
+                        Text("\(Int(inactiveSessionThreshold / 60)) 分")
+                            .monospacedDigit()
+                    }
                 }
                 .disabled(!hideInactiveSessions)
                 Text("CLIフックから最後に状態が変化した時刻で判断します。隠したセッションも監視は続きます。")
@@ -341,10 +402,15 @@ private struct GeneralSettingsView: View {
             SleepSettingsSection()
 
             Section("監視") {
-                VStack(alignment: .leading) {
-                    Slider(value: $pollInterval, in: GeneralPreferences.pollIntervalRange, step: 0.5) {
-                        Text("ポーリング間隔: \(pollInterval, specifier: "%.1f")秒")
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("ポーリング間隔")
+                        Spacer()
+                        Text("\(pollInterval, specifier: "%.1f")秒")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
+                    Slider(value: $pollInterval, in: GeneralPreferences.pollIntervalRange, step: 0.5)
                     Text("CLIプロセスを見つける間隔です。状態更新はフックから即時に届きます。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -536,13 +602,21 @@ private struct AppearanceSettingsView: View {
     @AppStorage(AppearancePreferences.panelOpacityKey)
     private var panelOpacity = AppearancePreferences.defaultPanelOpacity
     @AppStorage(AppearancePreferences.expandedCornerRadiusKey)
-    private var cornerRadius = AppearancePreferences.defaultExpandedCornerRadius
+    private var cornerRadius = AppearancePreferences.defaultCornerRadius
     @AppStorage(AppearancePreferences.sessionListMaxRowsKey)
     private var listRows = Double(AppearancePreferences.defaultSessionListMaxRows)
     @AppStorage(AppearancePreferences.ghostAnimationEnabledKey)
     private var ghostAnimation = true
     @AppStorage(AppearancePreferences.hidePreviewTextKey)
     private var hidePreview = AppearancePreferences.defaultHidePreviewText
+
+    private var compactHeight: CGFloat {
+        AppCoordinator.shared.notchMetrics?.topInset ?? NotchMetrics.fallbackMenuBarHeight
+    }
+
+    private var displayedCornerRadius: Double {
+        NotchLayout.cornerRadius(cornerRadius, compactHeight: compactHeight)
+    }
 
     /// Slider は Double の範囲を要求するので、Int の設定範囲を変換して持っておく
     private static let listRowsRange: ClosedRange<Double> = {
@@ -552,12 +626,21 @@ private struct AppearanceSettingsView: View {
 
     var body: some View {
         Form {
+            Section("ライブプレビュー") {
+                NotchAppearancePreviewCard(
+                    panelOpacity: panelOpacity,
+                    cornerRadius: displayedCornerRadius,
+                    compactHeight: compactHeight,
+                    hidePreview: hidePreview
+                )
+            }
+
             Section("パネル") {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("背景の不透明度")
                         Spacer()
-                        Text("\(Int(panelOpacity * 100))%")
+                        Text("\(Int((panelOpacity * 100).rounded()))%")
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
@@ -567,24 +650,24 @@ private struct AppearanceSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text("展開時の角丸")
+                        Text("ノッチの角丸")
                         Spacer()
-                        Text("\(Int(cornerRadius))pt")
+                        Text("\(Int(displayedCornerRadius.rounded()))pt")
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                     Slider(
-                        value: $cornerRadius,
-                        in: AppearancePreferences.expandedCornerRadiusRange,
+                        value: Binding(get: { displayedCornerRadius }, set: { cornerRadius = $0 }),
+                        in: NotchLayout.cornerRadiusRange(compactHeight: compactHeight),
                         step: 1
                     )
                 }
             }
 
             Section("セッション一覧") {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("一度に表示する件数")
                         Spacer()
@@ -632,6 +715,226 @@ private struct AppearanceSettingsView: View {
 
     private func preferencesChanged() {
         AppCoordinator.shared.preferencesChanged()
+    }
+}
+
+/// 「外観」タブ上で不透明度・角丸・アニメーション・プライバシー設定を即座に確かめるライブプレビュー。
+private struct NotchAppearancePreviewCard: View {
+    let panelOpacity: Double
+    let cornerRadius: Double
+    let compactHeight: CGFloat
+    let hidePreview: Bool
+
+    @State private var previewState: AIState = .thinking
+    @State private var celebrationID = 0
+
+    private static let previewStates: [(state: AIState, label: String)] = [
+        (.idle, "待機"),
+        (.thinking, "実行中"),
+        (.completed, "完了"),
+        (.error, "エラー"),
+    ]
+    private static let sampleUsage = UsageStats(
+        agentID: "codex",
+        fiveHour: UsageWindow(usedPercent: 62, resetsAt: nil),
+        sevenDay: nil,
+        contextUsedPercent: nil,
+        updatedAt: .distantPast
+    )
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("表示状態", selection: $previewState) {
+                ForEach(Self.previewStates, id: \.state) { item in
+                    Text(item.label).tag(item.state)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .onChange(of: previewState) { _, state in
+                if state == .completed {
+                    celebrationID &+= 1
+                }
+            }
+
+            let stageShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            let notchShape = NotchSurfaceShape(
+                progress: 1,
+                compactWidth: 148,
+                compactHeight: compactHeight,
+                canvasShoulderInset: 10,
+                cornerRadius: CGFloat(cornerRadius)
+            )
+
+            ZStack(alignment: .top) {
+                SubghostTheme.surface
+
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 4) {
+                        ForEach([SubghostTheme.negative, SubghostTheme.warning, SubghostTheme.positive], id: \.self) { color in
+                            Circle()
+                                .fill(color.opacity(0.76))
+                                .frame(width: 6, height: 6)
+                        }
+
+                        Spacer()
+                        Text("~/subghost")
+                            .foregroundStyle(SubghostTheme.textMuted)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 26)
+                    .background(.black.opacity(0.38))
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("$ swift build")
+                            .foregroundStyle(SubghostTheme.textSecondary)
+                        Text("Building for debugging…")
+                            .foregroundStyle(SubghostTheme.textMuted)
+                        Text("Build complete.")
+                            .foregroundStyle(SubghostTheme.positive)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 14)
+                }
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(SubghostTheme.bezel.opacity(0.65))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .padding(.horizontal, 18)
+                .padding(.top, 64)
+                .accessibilityHidden(true)
+
+                // 本番と同じ NotchSurfaceShape によるミニ展開ノッチ
+                ZStack(alignment: .top) {
+                    notchShape
+                        .fill(SubghostTheme.bezel.opacity(panelOpacity))
+                        .shadow(color: Color.black.opacity(0.38), radius: 8, y: 2)
+
+                    let innerRadius = max(SubghostTheme.radiusControl, min(10, CGFloat(cornerRadius) - 8))
+                    let stateColor = SubghostTheme.color(for: previewState)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 10) {
+                            GhostStageView(
+                                state: previewState,
+                                size: 52,
+                                pixelSize: 5,
+                                celebrationID: previewState == .completed ? celebrationID : nil
+                            )
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text("subghost")
+                                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(SubghostTheme.textPrimary)
+                                    TagBadge(text: previewState.displayName, style: .state(previewState))
+                                }
+                                Text(hidePreview ? "（本文は非表示）" : samplePrompt(for: previewState))
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(SubghostTheme.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                            UsageBadge(usage: Self.sampleUsage, showsRemainingTime: false)
+                        }
+
+                        HStack(spacing: 6) {
+                            if previewState == .thinking && !hidePreview {
+                                LiveActivityBars(
+                                    color: SubghostTheme.accent,
+                                    barWidth: 1.8,
+                                    spacing: 1.3,
+                                    maxHeight: 8
+                                )
+                            } else {
+                                Image(systemName: sampleSymbol(for: previewState))
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(stateColor)
+                            }
+                            Text(hidePreview
+                                 ? "会話本文はプライバシー設定で非表示です"
+                                 : sampleDetail(for: previewState))
+                                .font(.system(size: 11))
+                                .foregroundStyle(SubghostTheme.textPrimary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .notchCard(tier: .recessed, cornerRadius: innerRadius)
+
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(stateColor)
+                                .frame(width: 14)
+                            Text("該当タブへ移動")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(SubghostTheme.textPrimary)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 26)
+                        .notchKeyFace(
+                            cornerRadius: innerRadius,
+                            tint: stateColor.opacity(0.07),
+                            rim: SubghostTheme.hairlineStrong
+                        )
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
+                    .frame(width: 360)
+                    .mask(alignment: .top) {
+                        NotchSurfaceShape(
+                            progress: 1,
+                            compactWidth: 148,
+                            compactHeight: compactHeight,
+                            canvasShoulderInset: 0,
+                            cornerRadius: CGFloat(cornerRadius)
+                        )
+                        .fill(.white)
+                    }
+                }
+                .frame(width: 380, height: 144)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 180)
+            .clipShape(stageShape)
+            .overlay(
+                stageShape
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("ノッチ外観のライブプレビュー")
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func samplePrompt(for state: AIState) -> String {
+        switch state {
+        case .idle: return "次の指示を待っています"
+        case .thinking: return "UIコンポーネントの質感を強化して"
+        case .completed: return "UIコンポーネントの質感を強化して"
+        case .error: return "xcodebuild test を実行"
+        }
+    }
+
+    private func sampleDetail(for state: AIState) -> String {
+        switch state {
+        case .idle: return "セッション待機中 · Claude Code"
+        case .thinking: return "NotchView.swift のスタイルを更新中…"
+        case .completed: return "ガラス質感とライブ計器を適用し、ビルドが成功しました"
+        case .error: return "ビルド時に確認が必要な箇所が見つかりました"
+        }
+    }
+
+    private func sampleSymbol(for state: AIState) -> String {
+        switch state {
+        case .idle: return "circle.dashed"
+        case .thinking: return "waveform"
+        case .completed: return "checkmark.circle"
+        case .error: return "exclamationmark.triangle"
+        }
     }
 }
 
@@ -858,21 +1161,31 @@ private struct AlertSettingsView: View {
                      + "常に画面で見ているCLIを静かにさせたいときに使います。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("個別のセッションだけを黙らせたいときは、ノッチの一覧にあるスピーカーボタンを使ってください。")
+                Text("個別のセッションだけを黙らせたいときは、ノッチの一覧にあるベルボタンを使ってください。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Section("使用量の警告") {
-                VStack(alignment: .leading) {
-                    Slider(value: $usageWarning, in: UsagePreferences.thresholdRange, step: 1) {
-                        Text("注意を促す使用率: \(Int(usageWarning))%")
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("注意を促す使用率")
+                        Spacer()
+                        Text("\(Int(usageWarning))%")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
+                    Slider(value: $usageWarning, in: UsagePreferences.thresholdRange, step: 1)
                 }
-                VStack(alignment: .leading) {
-                    Slider(value: $usageCritical, in: UsagePreferences.thresholdRange, step: 1) {
-                        Text("強く警告する使用率: \(Int(usageCritical))%")
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("強く警告する使用率")
+                        Spacer()
+                        Text("\(Int(usageCritical))%")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
+                    Slider(value: $usageCritical, in: UsagePreferences.thresholdRange, step: 1)
                 }
                 if usageCritical < usageWarning {
                     Text("強く警告する値が注意より低いため、注意の値（\(Int(usageWarning))%）まで引き上げて扱います。")
@@ -886,11 +1199,16 @@ private struct AlertSettingsView: View {
 
             Section("サウンド") {
                 Toggle("サウンドエフェクトを有効にする", isOn: $soundEnabled)
-                VStack(alignment: .leading) {
-                    Slider(value: $soundVolume, in: 0.0...1.0, step: 0.05) {
-                        Text("音量: \(Int(soundVolume * 100))%")
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("音量")
+                        Spacer()
+                        Text("\(Int(soundVolume * 100))%")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
-                    .disabled(!soundEnabled)
+                    Slider(value: $soundVolume, in: 0.0...1.0, step: 0.05)
+                        .disabled(!soundEnabled)
                 }
                 Text("すべてコードで合成した8bit風の音です。音源ファイルは含んでいません。")
                     .font(.caption)
@@ -934,8 +1252,8 @@ private struct NotificationEventRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(event.displayName)
                 Text(event.detail)
                     .font(.caption)
@@ -948,6 +1266,7 @@ private struct NotificationEventRow: View {
                     UserDefaults.standard.set(newValue, forKey: event.enabledKey)
                 }
         }
+        .padding(.vertical, 2)
     }
 }
 
@@ -1004,19 +1323,20 @@ private struct HookSettingsView: View {
 
     var body: some View {
         Form {
-            Section("受信サーバ") {
+            Section("受信サーバー") {
                 Label(serverRunning ? "動作中" : "停止中",
-                      systemImage: serverRunning ? "checkmark.circle.fill" : "xmark.circle")
-                    .foregroundStyle(serverRunning ? Color.green : Color.secondary)
+                      systemImage: serverRunning ? "checkmark.circle" : "xmark.circle")
+                    .foregroundStyle(serverRunning ? SubghostTheme.positive : Color.secondary)
                 Text("フックからイベントを直接受け取り、タスクが作業途中か完了したかだけを監視します。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack {
-                    Button("受信サーバをテスト") { testHealth() }
+                    Button("受信サーバーをテスト") { testHealth() }
                         .disabled(!serverRunning)
                     if let last = watcher.lastHealthCheckAt {
                         Text("最終確認: \(last.formatted(date: .omitted, time: .standard))")
                             .font(.caption)
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -1028,33 +1348,34 @@ private struct HookSettingsView: View {
                 if watcher.unmatchedHookEventCount > 0 {
                     Label(
                         "宛先を特定できなかったイベント: \(watcher.unmatchedHookEventCount)件",
-                        systemImage: "exclamationmark.triangle.fill"
+                        systemImage: "exclamationmark.triangle"
                     )
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(SubghostTheme.warning)
                 }
             }
 
             ForEach(HookTarget.allCases) { target in
-                Section(target.displayName) {
+                Section {
                     let isOn = installed[target] ?? false
 
                     Label(isOn ? "登録済み" : "未登録",
-                          systemImage: isOn ? "checkmark.circle.fill" : "circle.dashed")
-                        .foregroundStyle(isOn ? Color.green : Color.secondary)
+                          systemImage: isOn ? "checkmark.circle" : "circle.dashed")
+                        .foregroundStyle(isOn ? SubghostTheme.positive : Color.secondary)
 
                     if let last = watcher.lastHookEventAtBySource[target.rawValue] {
                         Label(
                             "動作確認済み: \(last.formatted(date: .omitted, time: .standard))",
-                            systemImage: "wave.3.right.circle.fill"
+                            systemImage: "wave.3.right.circle"
                         )
                         .font(.caption)
-                        .foregroundStyle(.green)
+                        .monospacedDigit()
+                        .foregroundStyle(SubghostTheme.positive)
                     } else if isOn {
                         Label("イベント未受信。CLIを再起動してタスクを開始してください。",
                               systemImage: "clock.badge.questionmark")
                             .font(.caption)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(SubghostTheme.warning)
                     }
 
                     Text(target.settingsURL.path.replacingOccurrences(
@@ -1065,7 +1386,7 @@ private struct HookSettingsView: View {
                     if target.requiresTrustApproval {
                         Text("Codexはフックに信頼の承認を求めます。登録後、Codexを起動した際に表示される確認で許可してください。")
                             .font(.caption)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(SubghostTheme.warning)
                     }
                     if !target.isLikelyInstalled {
                         Text("このCLIの設定ディレクトリが見つかりません。未インストールの可能性があります。")
@@ -1083,7 +1404,12 @@ private struct HookSettingsView: View {
                     if let message = messages[target] {
                         Text(message.text)
                             .font(.caption)
-                            .foregroundStyle(message.isError ? Color.red : Color.secondary)
+                            .foregroundStyle(message.isError ? SubghostTheme.negative : Color.secondary)
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        AgentBadgeIcon(agentID: target.rawValue, size: 15)
+                        Text(target.displayName)
                     }
                 }
             }
@@ -1091,8 +1417,8 @@ private struct HookSettingsView: View {
             Section("使用量の取得（任意・実験的）") {
                 let installed = HookInstaller.isStatuslineInstalled()
                 Label(installed ? "有効" : "無効",
-                      systemImage: installed ? "checkmark.circle.fill" : "circle.dashed")
-                    .foregroundStyle(installed ? Color.green : Color.secondary)
+                      systemImage: installed ? "checkmark.circle" : "circle.dashed")
+                    .foregroundStyle(installed ? SubghostTheme.positive : Color.secondary)
 
                 Text("5時間枠・7日枠の消費率は statusline へ渡されるJSONにしか含まれないため、"
                      + "既存の statusline コマンドを包んで内容を読み取ります。")
@@ -1138,10 +1464,7 @@ private struct HookSettingsView: View {
             }
 
             Section {
-                Text("Subghostが起動していない場合、フックは何もせず即座に終了するため、CLIの動作を妨げません。書き換え前には自動でバックアップを取り、既存の設定は残します。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("Antigravityは利用できるフック機構を確認できていないため、現在は状態監視の対象外です。")
+                Text("Subghostが起動していない場合、フックは既定の素通し応答だけを行い即座に終了するため、CLIの動作を妨げません。書き換え前には自動でバックアップを取り、既存の設定は残します。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1226,7 +1549,7 @@ private struct HookSettingsView: View {
                     try await Task.sleep(for: .milliseconds(25))
                 }
                 healthCheckMessage = received
-                    ? "ローカル受信サーバは正常です。"
+                    ? "ローカル受信サーバーは正常です。"
                     : "テスト要求は完了しましたが、受信確認が取れませんでした。"
             } catch {
                 healthCheckMessage = "受信テストに失敗しました: \(error.localizedDescription)"
@@ -1267,32 +1590,27 @@ private struct HookSettingsView: View {
 
 private struct SetupGuideView: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("セットアップ")
-                .font(.headline)
-
-            Text("「フック連携」を有効にすると、Claude Code または Codex の作業状態をSubghostへ表示できます。")
-                .font(.callout)
-
-            GroupBox {
-                VStack(alignment: .leading, spacing: 6) {
-                    Label("フック連携（Claude Code / Codex）", systemImage: "bolt.horizontal")
-                        .font(.callout).fontWeight(.medium)
-                    Text("「フック連携」タブから有効にすると、タスクの作業途中／完了をイベントから監視できます。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+        Form {
+            Section("はじめに") {
+                Text("「統合」タブでフック連携を有効にすると、Claude Code / Codex CLI / Antigravity / Gemini CLI / Copilot CLI の作業状態をノッチへ表示できます。")
+                    .font(.callout)
+                Label("フック連携（5つのAI CLIに対応）", systemImage: "bolt.horizontal")
+                    .font(.callout.weight(.medium))
+                Text("タスクの作業途中／完了をイベントから監視します。SubghostからCLIへプロンプトや回答を送信する機能はありません。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
-            Text("SubghostからCLIへプロンプトや回答を送信する機能はありません。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            Text("\(HotkeyAction.showSessions.shortcutOrName)：セッション一覧を開く／閉じる")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            Spacer()
+            Section("基本操作") {
+                LabeledContent("セッション一覧を開く／閉じる") {
+                    KeycapView(label: HotkeyAction.showSessions.shortcutOrName, onDarkBackground: false)
+                }
+                Text("キー割り当ては「ショートカット」タブからいつでも変更できます。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
-        .padding(20)
+        .formStyle(.grouped)
     }
 }
 
@@ -1354,8 +1672,8 @@ private struct HotkeyRow: View {
     @State private var conflict: String?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(action.displayName)
                 Text(action.detail)
                     .font(.caption)
@@ -1363,7 +1681,7 @@ private struct HotkeyRow: View {
                 if let conflict {
                     Text(conflict)
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(SubghostTheme.warning)
                 }
             }
             Spacer()
@@ -1387,7 +1705,7 @@ private struct HotkeyRow: View {
             .disabled(action.binding == nil)
             .help("割り当てを解除する")
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
         .id(revision)
         .onDisappear(perform: stopRecording)
     }
@@ -1455,17 +1773,17 @@ private enum DiagnosticHealth {
     var iconName: String {
         switch self {
         case .checking: return "clock"
-        case .ready: return "checkmark.circle.fill"
-        case .attention: return "exclamationmark.triangle.fill"
-        case .information: return "info.circle.fill"
+        case .ready: return "checkmark.circle"
+        case .attention: return "exclamationmark.triangle"
+        case .information: return "info.circle"
         }
     }
 
     var color: Color {
         switch self {
         case .checking, .information: return .secondary
-        case .ready: return .green
-        case .attention: return .orange
+        case .ready: return SubghostTheme.positive
+        case .attention: return SubghostTheme.warning
         }
     }
 }
@@ -1482,11 +1800,11 @@ private struct SetupDiagnosticsView: View {
     var body: some View {
         Form {
             Section {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("セットアップ診断")
-                            .font(.title2.bold())
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("診断ステータス")
                         Text("権限と監視経路をまとめて確認します")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -1524,7 +1842,7 @@ private struct SetupDiagnosticsView: View {
                 }
             }
 
-            Section("Hook") {
+            Section("フック") {
                 DiagnosticRow(
                     title: "受信サーバー",
                     detail: watcher.hookServerRunning
@@ -1536,14 +1854,14 @@ private struct SetupDiagnosticsView: View {
                 ForEach(HookTarget.allCases) { target in
                     let installed = HookInstaller.isInstalled(target)
                     DiagnosticRow(
-                        title: "\(target.displayName)のHook",
+                        title: "\(target.displayName)のフック",
                         detail: installed ? "設定ファイルへ登録済み" : "未登録です。統合画面から有効にできます",
                         health: installed ? .ready : .attention
                     )
                 }
 
                 DiagnosticRow(
-                    title: "Hookの実受信",
+                    title: "フックの受信確認",
                     detail: hookReceiptDetail,
                     health: watcher.lastHookEventAt == nil ? .information : .ready
                 )
@@ -1587,7 +1905,7 @@ private struct SetupDiagnosticsView: View {
 
     private var hookReceiptDetail: String {
         guard let date = watcher.lastHookEventAt else {
-            return "まだ受信していません。Hook登録後にCLIでプロンプトを送ると確認できます"
+            return "まだ受信していません。フック登録後にCLIでプロンプトを送ると確認できます"
         }
         return "最終受信: \(date.formatted(date: .abbreviated, time: .standard))"
     }
@@ -1643,10 +1961,10 @@ private struct DiagnosticRow<Actions: View>: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 12) {
             Image(systemName: health.iconName)
                 .foregroundStyle(health.color)
-                .frame(width: 18)
+                .frame(width: 16)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                 Text(detail)
@@ -1655,10 +1973,10 @@ private struct DiagnosticRow<Actions: View>: View {
                     .textSelection(.enabled)
             }
             Spacer()
-            HStack(spacing: 6) { actions() }
+            HStack(spacing: 8) { actions() }
                 .buttonStyle(.borderless)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
     }
 }
 
@@ -1680,22 +1998,70 @@ private struct InformationSettingsView: View {
     var body: some View {
         Form {
             Section {
-                HStack(spacing: 14) {
-                    PixelGhostView(state: .idle, pixelSize: 4)
-                        .frame(width: 52, height: 52)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Subghost")
-                            .font(.title2.bold())
-                        Text("バージョン \(version)（\(build)）")
-                            .foregroundStyle(.secondary)
+                let heroShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 14) {
+                        GhostStageView(state: .completed, size: 52, pixelSize: 5)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Text("Subghost")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(SubghostTheme.textPrimary)
+
+                                Text("v\(version) (\(build))")
+                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(SubghostTheme.textSecondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule(style: .continuous).fill(Color.white.opacity(0.08)))
+                                    .overlay(
+                                        Capsule(style: .continuous)
+                                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75)
+                                    )
+                            }
+                            Text("ノッチから AI CLI の作業状態を静かに見守るユーティリティ")
+                                .font(.system(size: 12))
+                                .foregroundStyle(SubghostTheme.textSecondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(CLIProfile.builtins) { profile in
+                                HStack(spacing: 4) {
+                                    AgentBadgeIcon(agentID: profile.id, size: 12)
+                                    Text(profile.displayName)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(SubghostTheme.textSecondary)
+                                        .lineLimit(1)
+                                }
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3.5)
+                                .background(Capsule(style: .continuous).fill(Color.white.opacity(0.06)))
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
+                                )
+                            }
+                        }
                     }
                 }
-                .padding(.vertical, 6)
+                .padding(14)
+                .background(heroShape.fill(SubghostTheme.bezel))
+                .overlay(
+                    heroShape.strokeBorder(SubghostTheme.cardBorder(emphasized: true), lineWidth: 1)
+                )
+                .padding(.vertical, 4)
             }
 
             Section("対応") {
-                LabeledContent("AI CLI", value: "Claude Code / Codex")
-                LabeledContent("ターミナル", value: "Ghostty / ターミナル.app")
+                LabeledContent("AI CLI", value: "Claude Code / Codex CLI / Antigravity / Gemini CLI / Copilot CLI")
+                LabeledContent("ターミナル", value: "Ghostty / ターミナル.app / iTerm2 / Warp / VS Code / Cursor など")
                 LabeledContent("監視方式", value: "CLIフック")
             }
 
@@ -1742,8 +2108,8 @@ private struct SoundRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(sound.displayName)
                 Text(sound.detail)
                     .font(.caption)
@@ -1768,5 +2134,6 @@ private struct SoundRow: View {
             .help("試聴する")
             .accessibilityLabel("\(sound.displayName) を試聴する")
         }
+        .padding(.vertical, 2)
     }
 }

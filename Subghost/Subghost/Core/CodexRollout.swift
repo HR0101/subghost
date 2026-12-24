@@ -21,6 +21,12 @@ nonisolated enum CodexRollout {
     /// 日付階層とISO日時を含むファイル名から、直近のセッション記録を選ぶ。
     /// ファイル時刻APIを使わず、Codexの命名規則どおりの辞書順で比較する。
     static func latestPath() -> String? {
+        matchingPath(sessionID: nil)
+    }
+
+    /// 指定されたセッションIDに一致する最新の rollout ファイルを優先して探す。
+    /// ID が指定されていない、または見つからない場合は最新の rollout を返す。
+    static func matchingPath(sessionID: String?) -> String? {
         let manager = FileManager.default
         guard let walker = manager.enumerator(
             at: sessionsDirectory,
@@ -28,15 +34,25 @@ nonisolated enum CodexRollout {
             options: [.skipsHiddenFiles]
         ) else { return nil }
 
-        var newestPath: String?
+        let needle = (sessionID?.isEmpty == false) ? sessionID : nil
+        var newestMatching: String?
+        var newestAny: String?
         for case let url as URL in walker {
             guard url.pathExtension == "jsonl" else { continue }
-            if let current = newestPath {
-                if url.path > current { newestPath = url.path }
+            let path = url.path
+            if let current = newestAny {
+                if path > current { newestAny = path }
             } else {
-                newestPath = url.path
+                newestAny = path
+            }
+            if let needle, url.lastPathComponent.contains(needle) {
+                if let currentMatch = newestMatching {
+                    if path > currentMatch { newestMatching = path }
+                } else {
+                    newestMatching = path
+                }
             }
         }
-        return newestPath
+        return newestMatching ?? newestAny
     }
 }

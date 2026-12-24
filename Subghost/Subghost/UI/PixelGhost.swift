@@ -126,6 +126,9 @@ struct PixelGhostView: View {
     var pixelSize: CGFloat = 3
     /// 外部（ホバーなど）から「覗き込み」を促す合図。値が変わるたびに一度だけ再生する。
     var peekTrigger: Int = 0
+    /// 完了パネルで紙吹雪と同時に弾ませる合図。
+    var completionCue = 0
+    var waitsForCompletionCue = false
 
     /// 「視差効果を減らす」が有効なら、揺れ・弾み・震え・まばたきをすべて止める。
     /// 画面最上部に常駐するため、小さな動きでも動きに敏感なユーザーの負担になる。
@@ -172,8 +175,12 @@ struct PixelGhostView: View {
         }
         .onChange(of: state) { _, newValue in
             guard !reduceMotion else { return }
-            if newValue == .completed { completionPulse += 1 }
+            if newValue == .completed && !waitsForCompletionCue { completionPulse &+= 1 }
             if newValue == .error { errorShake += 1 }
+        }
+        .onChange(of: completionCue) { _, _ in
+            guard !reduceMotion, state == .completed else { return }
+            completionPulse &+= 1
         }
         .onChange(of: peekTrigger) { _, _ in
             // 生成中は既にwaveアニメが動いているため、覗き込みで割り込まない。
@@ -237,11 +244,17 @@ struct PixelGhostView: View {
                         Rectangle()
                             .fill(color(for: character))
                             .frame(width: pixelSize, height: pixelSize)
+                            .overlay {
+                                if character == "#" && row == 0 {
+                                    Color.white.opacity(0.18)
+                                } else if character == "#" && row == sprite.height - 1 {
+                                    Color.black.opacity(0.16)
+                                }
+                            }
                     }
                 }
             }
         }
-        .shadow(color: bodyColor.opacity(0.6), radius: 3)
     }
 
     private func color(for character: Character) -> Color {
@@ -304,21 +317,37 @@ nonisolated enum AgentSprite {
         "..#..",
     ])
 
+    /// Gemini CLI: 四芒星
+    static let gemini = PixelSprite(rows: [
+        "..#..",
+        "..#..",
+        "#####",
+        "..#..",
+        "..#..",
+    ])
+
+    /// Copilot CLI: ゴーグル風
+    static let copilot = PixelSprite(rows: [
+        ".###.",
+        "#####",
+        "#.#.#",
+        "#####",
+        ".#.#.",
+    ])
+
     static func sprite(for agentID: String) -> PixelSprite {
         switch agentID {
         case "claude": return claude
         case "codex": return codex
+        case "gemini": return gemini
+        case "copilot": return copilot
         default: return antigravity
         }
     }
 
-    /// バッジの色分けと揃える
+    /// フォールバック時のドット絵カラー
     static func color(for agentID: String) -> Color {
-        switch agentID {
-        case "claude": return .orange
-        case "codex": return .blue
-        default: return .green
-        }
+        SubghostTheme.fallbackAgentColor(for: agentID)
     }
 }
 
@@ -342,7 +371,6 @@ struct AgentIconView: View {
                 }
             }
         }
-        .shadow(color: tint.opacity(0.5), radius: 2)
         // CLI名は隣接するテキストが伝えるため、装飾として扱う。
         .accessibilityHidden(true)
     }

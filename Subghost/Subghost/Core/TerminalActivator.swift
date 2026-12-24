@@ -18,10 +18,22 @@ import ApplicationServices
 nonisolated enum TerminalApp: String, CaseIterable, Identifiable, Sendable {
     case ghostty
     case terminal
+    case iterm2
+    case warp
+    case kitty
+    case alacritty
+    case wezterm
+    case hyper
     case vscode
     case vscodeInsiders
     case cursor
     case windsurf
+    case zed
+    case cmux
+    case orca
+    case conductor
+    case t3code
+    case claudeDesktop
 
     var id: String { rawValue }
 
@@ -29,10 +41,22 @@ nonisolated enum TerminalApp: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .ghostty: return "com.mitchellh.ghostty"
         case .terminal: return "com.apple.Terminal"
+        case .iterm2: return "com.googlecode.iterm2"
+        case .warp: return "dev.warp.Warp-Stable"
+        case .kitty: return "net.kovidgoyal.kitty"
+        case .alacritty: return "org.alacritty"
+        case .wezterm: return "com.github.wez.wezterm"
+        case .hyper: return "co.zeit.hyper"
         case .vscode: return "com.microsoft.VSCode"
         case .vscodeInsiders: return "com.microsoft.VSCodeInsiders"
         case .cursor: return "com.todesktop.230313mzl4w4u92"
         case .windsurf: return "com.exafunction.windsurf"
+        case .zed: return "dev.zed.Zed"
+        case .cmux: return "com.cmuxterm.app"
+        case .orca: return "com.stablyai.orca"
+        case .conductor: return "com.conductor.app"
+        case .t3code: return "com.t3tools.t3code"
+        case .claudeDesktop: return "com.anthropic.claudefordesktop"
         }
     }
 
@@ -40,10 +64,22 @@ nonisolated enum TerminalApp: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .ghostty: return "Ghostty"
         case .terminal: return "ターミナル.app"
+        case .iterm2: return "iTerm2"
+        case .warp: return "Warp"
+        case .kitty: return "kitty"
+        case .alacritty: return "Alacritty"
+        case .wezterm: return "WezTerm"
+        case .hyper: return "Hyper"
         case .vscode: return "VS Code"
         case .vscodeInsiders: return "VS Code Insiders"
         case .cursor: return "Cursor"
         case .windsurf: return "Windsurf"
+        case .zed: return "Zed"
+        case .cmux: return "cmux"
+        case .orca: return "Orca"
+        case .conductor: return "Conductor"
+        case .t3code: return "T3 Code"
+        case .claudeDesktop: return "Claude Desktop"
         }
     }
 
@@ -58,9 +94,60 @@ nonisolated enum TerminalApp: String, CaseIterable, Identifiable, Sendable {
     /// セッションと無関係にエディタを起動しても、そこにCLIは居ない。
     var isLaunchable: Bool {
         switch self {
-        case .ghostty, .terminal: return true
-        case .vscode, .vscodeInsiders, .cursor, .windsurf: return false
+        case .ghostty, .terminal, .iterm2, .warp, .kitty, .alacritty, .wezterm, .hyper:
+            return true
+        case .vscode, .vscodeInsiders, .cursor, .windsurf, .zed,
+             .cmux, .orca, .conductor, .t3code, .claudeDesktop:
+            return false
         }
+    }
+
+    /// フックから届いた環境情報（__CFBundleIdentifier / TERM_PROGRAM / entrypoint）から
+    /// セッションが動いているアプリを特定する。
+    ///
+    /// cmux は TERM_PROGRAM=ghostty を設定するため、bundleID を常に優先する。
+    static func resolve(bundleID: String?, termProgram: String?, entrypoint: String?) -> TerminalApp? {
+        if let rawBundle = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawBundle.isEmpty {
+            let lower = rawBundle.lowercased()
+            switch lower {
+            case "dev.warp.warp-preview", "dev.warp.warp-stable": return .warp
+            case "com.anthropic.claude", "com.anthropic.claudefordesktop": return .claudeDesktop
+            default:
+                if let match = allCases.first(where: { $0.bundleID.lowercased() == lower }) {
+                    return match
+                }
+            }
+        }
+
+        if let rawTerm = termProgram?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawTerm.isEmpty {
+            let lower = rawTerm.lowercased()
+            switch lower {
+            case "warpterminal": return .warp
+            case "apple_terminal": return .terminal
+            case "iterm.app": return .iterm2
+            case "ghostty": return .ghostty
+            case "kitty": return .kitty
+            case "alacritty": return .alacritty
+            case "wezterm": return .wezterm
+            case "hyper": return .hyper
+            case "zed": return .zed
+            default:
+                if lower.contains("vscode") { return .vscode }
+            }
+        }
+
+        if let rawEntry = entrypoint?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawEntry.isEmpty {
+            switch rawEntry.lowercased() {
+            case "claude-desktop": return .claudeDesktop
+            case "claude-vscode": return .vscode
+            default: break
+            }
+        }
+
+        return nil
     }
 
     /// 起動中のインスタンスがあるか
@@ -88,16 +175,32 @@ enum TerminalActivator {
     /// 指定セッションが動いているターミナルのタブへ移動する。
     /// タブを特定できない場合はアプリの前面化にとどめる。
     static func jump(to session: SessionInfo) async {
+        let envHost = TerminalApp.resolve(
+            bundleID: session.hostBundleID,
+            termProgram: nil,
+            entrypoint: nil
+        )
+
         guard isValidTTY(session.tty) else {
-            activate()
+            if let envHost {
+                activate(envHost)
+            } else if let bundleID = session.hostBundleID, !bundleID.isEmpty {
+                activate(bundleID: bundleID)
+            } else {
+                activate()
+            }
             return
         }
         let tty = session.tty
 
-        let app = hostingTerminal(tty: tty) ?? preferred ?? firstRunning() ?? .ghostty
+        let app = envHost ?? hostingTerminal(tty: tty) ?? preferred ?? firstRunning() ?? .ghostty
 
         // タブの選択とアクティベートはAppleScript側で完了する
         if app.supportsTabJump, selectTerminalTab(tty: tty) { return }
+        if envHost == nil, let bundleID = session.hostBundleID, !bundleID.isEmpty {
+            activate(bundleID: bundleID)
+            return
+        }
         activate(app)
     }
 
@@ -112,11 +215,24 @@ enum TerminalActivator {
     }
 
     static func activate(_ app: TerminalApp) {
-        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).first {
-            running.activate()
+        activate(bundleID: app.bundleID, displayName: app.displayName)
+    }
+
+    /// Launch Services 経由でアプリを前面化する。
+    /// macOS 14以降は非アクティブなパネルからの NSRunningApplication.activate() が
+    /// 無視されることがあるため、openApplication を使う。
+    static func activate(bundleID: String, displayName: String? = nil) {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
+        let url = running?.bundleURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        guard let url else {
+            NSLog("Subghost: \(displayName ?? bundleID) が見つかりません")
             return
         }
-        launch(app)
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            if let error {
+                NSLog("Subghost: \(displayName ?? bundleID) の起動に失敗しました: \(error.localizedDescription)")
+            }
+        }
     }
 
     /// 指定セッションを表示しているターミナルタブが、いま実際に前面にあるか。
@@ -125,21 +241,29 @@ enum TerminalActivator {
     /// 判定材料が足りない場合は、通知を見逃させないよう false を返す。
     static func isSessionFrontmost(_ session: SessionInfo) async -> Bool {
         let terminalTTY = session.tty
+        let envHost = TerminalApp.resolve(
+            bundleID: session.hostBundleID,
+            termProgram: nil,
+            entrypoint: nil
+        )
 
-        guard let app = hostingTerminal(tty: terminalTTY),
+        guard let app = envHost ?? (isValidTTY(terminalTTY) ? hostingTerminal(tty: terminalTTY) : nil),
               NSWorkspace.shared.frontmostApplication?.bundleIdentifier == app.bundleID
         else { return false }
 
         switch app {
         case .terminal:
-            return frontmostTTY() == terminalTTY
+            return isValidTTY(terminalTTY) && frontmostTTY() == terminalTTY
         case .ghostty:
             guard let title = frontmostGhosttyTitle() else { return false }
             return titleMatches(title, session: session)
-        case .vscode, .vscodeInsiders, .cursor, .windsurf:
+        case .vscode, .vscodeInsiders, .cursor, .windsurf, .zed:
             // エディタが前面でも、内蔵ターミナルのどのタブが見えているかは分からない。
             // 別のタブやエディタ画面を見ている可能性があるため、通知を見逃させない側に倒す。
             return false
+        case .iterm2, .warp, .kitty, .alacritty, .wezterm, .hyper,
+             .cmux, .orca, .conductor, .t3code, .claudeDesktop:
+            return true
         }
     }
 

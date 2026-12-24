@@ -18,11 +18,14 @@ import Foundation
 // MARK: - 対応CLI
 
 /// フックを登録できるCLIと、その差異。
-/// JSONの構造（hooks配下にイベント名→matcher配列）は共通だが、
-/// 置き場所・イベント集合・信頼の要否が異なる。
+/// JSONの構造はCLIによって異なる（Claude/Gemini/Codex/Antigravity/Copilot）ため、
+/// 置き場所・イベント集合・信頼の要否・出力形式をここで定義する。
 nonisolated enum HookTarget: String, CaseIterable, Identifiable, Sendable {
     case claude
     case codex
+    case antigravity
+    case gemini
+    case copilot
 
     var id: String { rawValue }
 
@@ -30,6 +33,9 @@ nonisolated enum HookTarget: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude: return "Claude Code"
         case .codex: return "Codex CLI"
+        case .antigravity: return "Antigravity"
+        case .gemini: return "Gemini CLI"
+        case .copilot: return "Copilot CLI"
         }
     }
 
@@ -39,6 +45,9 @@ nonisolated enum HookTarget: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude: return home.appendingPathComponent(".claude/settings.json")
         case .codex: return home.appendingPathComponent(".codex/hooks.json")
+        case .antigravity: return home.appendingPathComponent(".gemini/config/hooks.json")
+        case .gemini: return home.appendingPathComponent(".gemini/settings.json")
+        case .copilot: return home.appendingPathComponent(".copilot/hooks/subghost.json")
         }
     }
 
@@ -47,35 +56,74 @@ nonisolated enum HookTarget: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude:
             return ["SessionStart", "SessionEnd", "UserPromptSubmit",
-                    "PreToolUse", "PostToolUse",
-                    "Notification", "Stop", "StopFailure", "PreCompact"]
+                    "PreToolUse", "PostToolUse", "PostToolUseFailure",
+                    "Notification", "SubagentStart", "SubagentStop",
+                    "Stop", "StopFailure", "PreCompact"]
         case .codex:
             // 状態監視に必要なライフサイクルだけを登録し、承認処理には介入しない。
             return ["SessionStart", "SessionEnd", "UserPromptSubmit",
                     "PreToolUse", "PermissionRequest",
                     "PostToolUse", "PreCompact", "PostCompact",
-                    "SubagentStart", "SubagentStop", "Stop"]
+                    "SubagentStart", "SubagentStop", "Stop", "Interrupt"]
+        case .antigravity:
+            return ["PreInvocation", "PreToolUse", "PostToolUse", "PostInvocation", "Stop"]
+        case .gemini:
+            // AfterModel はストリームごとに大量発火するため登録しない
+            return ["SessionStart", "SessionEnd", "BeforeTool", "AfterTool", "BeforeAgent", "AfterAgent"]
+        case .copilot:
+            return ["sessionStart", "userPromptSubmitted", "preToolUse",
+                    "permissionRequest", "postToolUse", "agentStop",
+                    "sessionEnd", "notification"]
         }
     }
 
     /// matcherを取るイベント（取らないイベントに付けると弾かれることがある）
     var matcherEvents: Set<String> {
         switch self {
-        case .claude: return ["PreToolUse", "PostToolUse", "Notification"]
+        case .claude: return ["PreToolUse", "PostToolUse", "PostToolUseFailure", "Notification"]
         case .codex: return ["PreToolUse", "PermissionRequest", "PostToolUse"]
+        case .antigravity: return ["PreToolUse", "PostToolUse"]
+        case .gemini: return Set(events)
+        case .copilot: return []
         }
     }
 
     /// 設定ファイルがそのCLI専用か（専用なら解除時に空ファイルを残さない）
-    var isDedicatedFile: Bool { self == .codex }
+    var isDedicatedFile: Bool { self == .codex || self == .copilot }
 
     /// 登録後、CLI側でユーザーによる信頼の承認が要るか
     var requiresTrustApproval: Bool { self == .codex }
 
     /// そのCLIが導入されていそうか（設定ディレクトリの有無で判断）
     var isLikelyInstalled: Bool {
+        let fm = FileManager.default
+        if self == .antigravity {
+            let home = fm.homeDirectoryForCurrentUser
+            return fm.fileExists(atPath: home.appendingPathComponent(".gemini/antigravity-cli").path)
+                || fm.fileExists(atPath: home.appendingPathComponent(".gemini/config").path)
+                || fm.fileExists(atPath: home.appendingPathComponent(".gemini").path)
+        }
         let directory = settingsURL.deletingLastPathComponent()
-        return FileManager.default.fileExists(atPath: directory.path)
+        return fm.fileExists(atPath: directory.path)
+    }
+
+    /// CLIの固有イベント名を共通イベント名へ寄せる（フォールバック引数用）
+    func canonicalEventName(for event: String) -> String {
+        switch (self, event) {
+        case (.gemini, "BeforeTool"): return "PreToolUse"
+        case (.gemini, "AfterTool"): return "PostToolUse"
+        case (.gemini, "BeforeAgent"): return "UserPromptSubmit"
+        case (.gemini, "AfterAgent"): return "Stop"
+        default: return event
+        }
+    }
+
+    /// 設定JSONの timeout 値（Gemini CLI はミリ秒、その他は秒）
+    var hookTimeoutValue: Int {
+        switch self {
+        case .gemini: return HookInstaller.normalTimeoutSeconds * 3000
+        default: return HookInstaller.normalTimeoutSeconds
+        }
     }
 }
 
@@ -142,9 +190,35 @@ nonisolated enum HookInstaller {
         """
         #!/bin/sh
         # Subghost bridge (\(marker))
-        # Claude Codeのフックから呼ばれ、イベントをSubghostへ中継する。
-        # Subghostが動いていなければ即座に正常終了し、CLI側の動作を妨げない。
+        # AI CLIのフックから呼ばれ、イベントをSubghostへ中継する。
+        # Subghostが動いていなければ既定の素通し応答だけを出して即座に正常終了する。
         SOCK="\(socketPath)"
+        SRC="$1"
+        EV="$4"
+        if [ -z "$EV" ]; then
+            case "$3" in
+                *[!0-9]* | "") EV="$3" ;;
+            esac
+        fi
+
+        emit_passthrough() {
+            case "$SRC:$EV" in
+                antigravity:PreToolUse)
+                    printf '{"decision":"ask"}\\n'
+                    ;;
+                copilot:permissionRequest|copilot:PermissionRequest)
+                    printf '{"permissionDecision":"ask"}\\n'
+                    ;;
+                antigravity:*|gemini:*|copilot:*)
+                    printf '{}\\n'
+                    ;;
+            esac
+        }
+
+        if [ ! -S "$SOCK" ]; then
+            emit_passthrough
+            exit 0
+        fi
         [ -S "$SOCK" ] || exit 0
 
         # ここで必ず短い上限を設け、Subghostが応答不能でもCLIを止め続けない。
@@ -174,12 +248,31 @@ nonisolated enum HookInstaller {
             depth=$((depth + 1))
         done
 
-        curl -s -m "$TIMEOUT" --unix-socket "$SOCK" \\
+        # 端末・ホストアプリ識別の環境情報を安全に1行へ整えて添える。
+        sanitize() { printf '%s' "$1" | tr -d '\\r\\n'; }
+        TERM_PROG=$(sanitize "${TERM_PROGRAM:-}")
+        BUNDLE_ID=$(sanitize "${__CFBundleIdentifier:-}")
+        ENTRYPOINT=$(sanitize "${CLAUDE_CODE_ENTRYPOINT:-}")
+        if [ -z "$TERM_PROG" ] && [ -z "$BUNDLE_ID" ] && [ "$ENTRYPOINT" = "claude-vscode" ]; then
+            TERM_PROG="vscode"
+        fi
+        CUR_PWD=$(sanitize "${PWD:-}")
+        ENV_SID=$(sanitize "${GEMINI_SESSION_ID:-}")
+
+        curl -s -o /dev/null -m "$TIMEOUT" --unix-socket "$SOCK" \\
              -H 'Content-Type: application/json' \\
              -H "X-Subghost-Tty: ${AGENT_TTY:-unknown}" \\
              -H "X-Subghost-Pid: ${AGENT_PID:-0}" \\
+             -H "X-Subghost-Event: ${EV}" \\
+             -H "X-Subghost-Term-Program: ${TERM_PROG}" \\
+             -H "X-Subghost-Bundle-Id: ${BUNDLE_ID}" \\
+             -H "X-Subghost-Entrypoint: ${ENTRYPOINT}" \\
+             -H "X-Subghost-Cwd: ${CUR_PWD}" \\
+             -H "X-Subghost-Session-Id: ${ENV_SID}" \\
              --data-binary @- \\
-             "http://localhost/hook?source=$1" 2>/dev/null || exit 0
+             "http://localhost/hook?source=$SRC" 2>/dev/null || true
+
+        emit_passthrough
         exit 0
         """
     }
@@ -377,7 +470,7 @@ nonisolated enum HookInstaller {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    /// フックのコマンド文字列。スクリプトが無い場合は何もせず成功で抜ける。
+    /// フックのコマンド文字列。スクリプトが無い場合は何もせず（必要なら素通しJSONを出して）成功で抜ける。
     ///
     /// パスは本文へ埋め込まず `sh -c` の引数として渡す。埋め込むと、パスに含まれる
     /// 引用符・空白・`$` が本文の構文を壊し、CLIが毎イベントでエラーを出すことになる。
@@ -387,11 +480,35 @@ nonisolated enum HookInstaller {
     static func hookCommand(
         scriptPath: String,
         source: String = "claude",
-        timeout: Int = normalTimeoutSeconds
+        timeout: Int = normalTimeoutSeconds,
+        event: String? = nil
     ) -> String {
-        let body = "[ -x \"$1\" ] && \"$1\" \"$2\" \"$3\"; exit 0"
-        let args = [scriptPath, source, String(timeout)].map(shellQuoted).joined(separator: " ")
+        guard let event else {
+            let body = "[ -x \"$1\" ] && \"$1\" \"$2\" \"$3\"; exit 0"
+            let args = [scriptPath, source, String(timeout)].map(shellQuoted).joined(separator: " ")
+            return "/bin/sh -c \(shellQuoted(body)) subghost \(args) # \(marker)"
+        }
+        let fallback = passthroughPayload(source: source, event: event)
+        let body = if let fallback {
+            "[ -x \"$1\" ] && exec \"$1\" \"$2\" \"$3\" \"$4\"; printf '%s\\n' '\(fallback)'; exit 0"
+        } else {
+            "[ -x \"$1\" ] && \"$1\" \"$2\" \"$3\" \"$4\"; exit 0"
+        }
+        let args = [scriptPath, source, String(timeout), event].map(shellQuoted).joined(separator: " ")
         return "/bin/sh -c \(shellQuoted(body)) subghost \(args) # \(marker)"
+    }
+
+    private static func passthroughPayload(source: String, event: String) -> String? {
+        switch (source, event) {
+        case ("antigravity", "PreToolUse"):
+            return #"{"decision":"ask"}"#
+        case ("copilot", "permissionRequest"), ("copilot", "PermissionRequest"):
+            return #"{"permissionDecision":"ask"}"#
+        case ("antigravity", _), ("gemini", _), ("copilot", _):
+            return "{}"
+        default:
+            return nil
+        }
     }
 
     /// 現在フックが登録されているか
@@ -399,13 +516,54 @@ nonisolated enum HookInstaller {
         guard let data = try? Data(contentsOf: target.settingsURL),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return false }
-        return containsMarker(in: root)
+        return containsMarker(in: root, target: target)
     }
 
     static func containsMarker(in root: [String: Any]) -> Bool {
         guard let hooks = root["hooks"] as? [String: Any] else { return false }
         let text = String(describing: hooks)
         return text.contains(marker)
+    }
+
+    static func containsMarker(in root: [String: Any], target: HookTarget) -> Bool {
+        switch target {
+        case .antigravity:
+            guard let subghost = root["subghost"] else { return false }
+            return String(describing: subghost).contains(marker)
+        case .claude, .codex, .gemini, .copilot:
+            guard let hooks = root["hooks"] as? [String: Any] else { return false }
+            return hasMarker(in: hooks, target: target)
+        }
+    }
+
+    private static func hasMarker(in hooks: [String: Any], target: HookTarget) -> Bool {
+        let markerSource = "--" // unused
+        _ = markerSource
+        for value in hooks.values {
+            guard let entries = value as? [[String: Any]] else { continue }
+            for entry in entries {
+                if let inner = entry["hooks"] as? [[String: Any]] {
+                    for hook in inner where isSubghostEntry(hook, target: target) {
+                        return true
+                    }
+                }
+                if isSubghostEntry(entry, target: target) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func isSubghostEntry(_ entry: [String: Any], target: HookTarget) -> Bool {
+        let cmd = (entry["command"] as? String) ?? (entry["bash"] as? String) ?? ""
+        guard cmd.contains(marker) else { return false }
+        switch target {
+        case .gemini, .copilot:
+            return cmd.contains("'\(target.rawValue)'")
+        case .claude, .codex, .antigravity:
+            return true
+        }
     }
 
     /// フックを登録する。既存の設定は保持し、Subghostの項目だけを足す。
@@ -421,9 +579,9 @@ nonisolated enum HookInstaller {
     /// Subghostが追加したフックだけを取り除く
     static func uninstall(_ target: HookTarget) throws {
         var root = try loadSettings(target)
-        guard containsMarker(in: root) else { return }
+        guard containsMarker(in: root, target: target) else { return }
         try backupSettings(target)
-        root = removeHooks(from: root)
+        root = removeHooks(from: root, target: target)
         try writeSettings(root, target: target)
 
         // ブリッジは全CLIで共有しているため、どれか残っていれば消さない
@@ -434,27 +592,50 @@ nonisolated enum HookInstaller {
 
     // MARK: - JSON操作（テスト対象の純粋ロジック）
 
+    /// matcher配列（またはフラットエントリ配列）からSubghostのエントリだけを安全に除去する。
+    /// 同じグループ内にユーザーが書いた他ツールのフックが同居していても維持する。
+    static func removeSubghostEntries(from groups: [[String: Any]]) -> [[String: Any]] {
+        groups.compactMap { group -> [String: Any]? in
+            if let cmd = (group["command"] as? String) ?? (group["bash"] as? String),
+               cmd.contains(marker) {
+                return nil
+            }
+            if var innerHooks = group["hooks"] as? [[String: Any]] {
+                innerHooks.removeAll { hook in
+                    let cmd = (hook["command"] as? String) ?? (hook["bash"] as? String) ?? ""
+                    return cmd.contains(marker)
+                }
+                if innerHooks.isEmpty { return nil }
+                var updated = group
+                updated["hooks"] = innerHooks
+                return updated
+            }
+            return group
+        }
+    }
+
     /// hooks配下にSubghostのエントリを追加した設定を返す
     static func addHooks(
         to root: [String: Any],
         scriptPath: String,
         target: HookTarget = .claude
     ) -> [String: Any] {
+        if target == .antigravity {
+            return addAntigravityHooks(to: root, scriptPath: scriptPath)
+        }
+
         var result = root
         var hooks = (root["hooks"] as? [String: Any]) ?? [:]
 
         // 旧版が登録した承認・質問用フックを含め、現在の監視イベント集合に無い
         // Subghost所有エントリを先に除去する。ユーザー自身のフックは残す。
         for (event, value) in hooks where !target.events.contains(event) {
-            guard var matchers = value as? [[String: Any]] else { continue }
-            matchers.removeAll { matcher in
-                guard let inner = matcher["hooks"] as? [[String: Any]] else { return false }
-                return inner.contains { ($0["command"] as? String)?.contains(marker) == true }
-            }
-            if matchers.isEmpty {
+            guard let matchers = value as? [[String: Any]] else { continue }
+            let cleaned = removeSubghostEntries(from: matchers)
+            if cleaned.isEmpty {
                 hooks.removeValue(forKey: event)
             } else {
-                hooks[event] = matchers
+                hooks[event] = cleaned
             }
         }
 
@@ -466,54 +647,104 @@ nonisolated enum HookInstaller {
             else { continue }
 
             // 同じ目印を持つ既存エントリは入れ替える（重複登録の防止）
-            matchers.removeAll { matcher in
-                guard let inner = matcher["hooks"] as? [[String: Any]] else { return false }
-                return inner.contains { ($0["command"] as? String)?.contains(marker) == true }
+            matchers = removeSubghostEntries(from: matchers)
+
+            let canonical = target.canonicalEventName(for: event)
+            let eventArg: String? = (target == .gemini || target == .copilot) ? canonical : nil
+            let command = hookCommand(
+                scriptPath: scriptPath,
+                source: target.rawValue,
+                timeout: normalTimeoutSeconds,
+                event: eventArg
+            )
+
+            if target == .copilot {
+                let entry: [String: Any] = [
+                    "type": "command",
+                    "bash": command,
+                    "timeoutSec": target.hookTimeoutValue,
+                ]
+                matchers.append(entry)
+            } else {
+                let hookEntry: [String: Any] = [
+                    "type": "command",
+                    "command": command,
+                    "timeout": target.hookTimeoutValue,
+                ]
+                var matcherEntry: [String: Any] = ["hooks": [hookEntry]]
+                if target.matcherEvents.contains(event) {
+                    // Codexは空文字を全一致として扱う
+                    matcherEntry["matcher"] = target == .codex ? "" : "*"
+                }
+                matchers.append(matcherEntry)
             }
-
-            let timeout = normalTimeoutSeconds
-            let hookEntry: [String: Any] = [
-                "type": "command",
-                "command": hookCommand(
-                    scriptPath: scriptPath, source: target.rawValue, timeout: timeout),
-                "timeout": timeout,
-            ]
-
-            var matcherEntry: [String: Any] = ["hooks": [hookEntry]]
-            if target.matcherEvents.contains(event) {
-                // Codexは空文字を全一致として扱う
-                matcherEntry["matcher"] = target == .codex ? "" : "*"
-            }
-
-            matchers.append(matcherEntry)
             hooks[event] = matchers
         }
 
         result["hooks"] = hooks
+        if target == .copilot {
+            result["version"] = 1
+        }
+        return result
+    }
+
+    private static func addAntigravityHooks(
+        to root: [String: Any],
+        scriptPath: String
+    ) -> [String: Any] {
+        var result = root
+        var subghost: [String: Any] = [:]
+        for event in HookTarget.antigravity.events {
+            let command = hookCommand(
+                scriptPath: scriptPath,
+                source: HookTarget.antigravity.rawValue,
+                timeout: normalTimeoutSeconds,
+                event: event
+            )
+            let entry: [String: Any] = [
+                "type": "command",
+                "command": command,
+                "timeout": HookTarget.antigravity.hookTimeoutValue,
+            ]
+            if HookTarget.antigravity.matcherEvents.contains(event) {
+                subghost[event] = [["matcher": "*", "hooks": [entry]]]
+            } else {
+                subghost[event] = [entry]
+            }
+        }
+        result["subghost"] = subghost
         return result
     }
 
     /// 目印を持つエントリだけを取り除いた設定を返す
     static func removeHooks(from root: [String: Any]) -> [String: Any] {
+        removeHooks(from: root, target: .claude)
+    }
+
+    static func removeHooks(from root: [String: Any], target: HookTarget) -> [String: Any] {
         var result = root
+        if target == .antigravity {
+            result.removeValue(forKey: "subghost")
+            return result
+        }
         guard var hooks = root["hooks"] as? [String: Any] else { return result }
 
         for (event, value) in hooks {
-            guard var matchers = value as? [[String: Any]] else { continue }
-            matchers.removeAll { matcher in
-                guard let inner = matcher["hooks"] as? [[String: Any]] else { return false }
-                return inner.contains { ($0["command"] as? String)?.contains(marker) == true }
-            }
+            guard let matchers = value as? [[String: Any]] else { continue }
+            let cleaned = removeSubghostEntries(from: matchers)
             // 空になったイベントはキーごと消す（元が無かった状態に戻す）
-            if matchers.isEmpty {
+            if cleaned.isEmpty {
                 hooks.removeValue(forKey: event)
             } else {
-                hooks[event] = matchers
+                hooks[event] = cleaned
             }
         }
 
         if hooks.isEmpty {
             result.removeValue(forKey: "hooks")
+            if target == .copilot, result.count == 1, result["version"] != nil {
+                result.removeValue(forKey: "version")
+            }
         } else {
             result["hooks"] = hooks
         }
@@ -600,7 +831,11 @@ nonisolated enum HookInstaller {
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try encodedSettings(root, fileName: url.lastPathComponent)
         let previousContents = try? Data(contentsOf: url)
+        let previousPermissions = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.posixPermissions]
         try data.write(to: url, options: .atomic)
+        if let previousPermissions {
+            try? FileManager.default.setAttributes([.posixPermissions: previousPermissions], ofItemAtPath: url.path)
+        }
 
         // 書き込み後も読み返して確認し、駄目なら直前の内容へ戻す。
         // ここで戻せなければユーザーはCLIを起動できなくなる。

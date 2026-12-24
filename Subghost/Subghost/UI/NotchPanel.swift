@@ -241,7 +241,7 @@ final class NotchPanelController {
     // MARK: - メニューバーへの追従 (追補)
 
     /// メニューバーの表示状態を見張る間隔（秒）
-    private static let menuBarPollInterval: TimeInterval = 0.4
+    private static let menuBarPollInterval: TimeInterval = 1.0
 
     /// 全画面アプリでメニューバーが隠れている画面では、ノッチUIも隠す。
     private func startMenuBarTracking() {
@@ -442,20 +442,27 @@ final class NotchPanelController {
                           ))
         case .sessions:
             // 一覧は最大高を超えた分だけ内部スクロールする。
-            // 初期表示は通常行の高さで確保し、SwiftUI側で実測した高さへ直後に合わせる。
-            // 以前の固定120pt余白は、一覧の下に大きな黒い空白を生んでいた。
+            // SwiftUI側のPreferenceで実測した高さをNSPanelへ反映すると、
+            // パネルの再レイアウトと測定が連鎖して常駐CPUを消費することがある。
+            // 一覧のビューポートと同じ安定した行高見積りを使う。
             let visibleSessions = coordinator.watcher.visibleSessions
             let listHeight = NotchLayout.sessionsListHeight(count: visibleSessions.count)
             let hasSleepBanner = coordinator.sleepScheduler.countdown != nil
                 || coordinator.sleepScheduler.isReserved
             let hasHiddenSessionsNotice = coordinator.watcher.revealsHiddenSessions
                 || coordinator.watcher.hiddenSessionCount > 0
-            let auxiliaryHeight: CGFloat = (hasSleepBanner ? 40 : 0)
-                + (hasHiddenSessionsNotice ? 18 : 0)
-            let contentHeight = visibleSessions.isEmpty
-                ? metrics.topInset + 120
-                : metrics.topInset + NotchLayout.sessionsContentPaddingHeight
+            let auxiliaryHeight: CGFloat = (hasSleepBanner ? 44 : 0)
+                + (hasHiddenSessionsNotice ? 22 : 0)
+            let contentHeight: CGFloat
+            if coordinator.watcher.sessions.isEmpty {
+                contentHeight = metrics.topInset + NotchLayout.emptySessionsCardHeight
+                    + NotchLayout.sessionsContentPaddingHeight + auxiliaryHeight
+            } else if visibleSessions.isEmpty {
+                contentHeight = metrics.topInset + 56 + auxiliaryHeight
+            } else {
+                contentHeight = metrics.topInset + NotchLayout.sessionsContentPaddingHeight
                     + listHeight + auxiliaryHeight
+            }
             size = NSSize(
                 width: NotchLayout.canvasWidth(
                     for: NotchLayout.contentWidth(for: mode, notchWidth: metrics.notchWidth)
@@ -479,7 +486,7 @@ final class NotchPanelController {
                 width: NotchLayout.canvasWidth(
                     for: NotchLayout.contentWidth(for: mode, notchWidth: metrics.notchWidth)
                 ),
-                height: metrics.topInset + 150 + CGFloat(extraRows) * 40
+                height: min(metrics.topInset + 150 + CGFloat(extraRows) * 36, 420)
             )
         case .sleep:
             // 残り時間・進捗バー・ボタン列の固定構成。保留理由が出る分だけ余裕を持たせる。
@@ -558,21 +565,34 @@ final class NotchPanelController {
 /// レイアウト定数（パネルとSwiftUIビューで共有）
 enum NotchLayout {
     static let sideWidth: CGFloat = 44      // コンパクト時、ノッチ左右のアイコン領域幅
-    static let expandedHorizontalPadding: CGFloat = 10
-    static let expandedBottomPadding: CGFloat = 6
+    static let expandedHorizontalPadding: CGFloat = 8
+    static let expandedBottomPadding: CGFloat = 8
     static let menuBarNotchClearance: CGFloat = 8
-    static let compactCornerRadius: CGFloat = 12
-    /// 展開時の緩やかな下角丸。好みが分かれるため設定から変えられる。
-    static var cornerRadius: CGFloat { AppearancePreferences.expandedCornerRadius }
     /// 四分円に近い、側面と底面の接線が連続するベジェ制御係数。
     static let cornerBezierControl: CGFloat = 0.447715
     static let topShoulderWidth: CGFloat = 12 // 画面上端とつなぐ外向きのカーブ
+
+    /// コンパクト時にも肩と下角が重ならない範囲を、両方の表示で使う。
+    static func cornerRadiusRange(compactHeight: CGFloat) -> ClosedRange<Double> {
+        let range = AppearancePreferences.cornerRadiusRange
+        let shoulderDepth = min(topShoulderWidth, compactHeight / 2)
+        let maximum = min(range.upperBound, Double(max(0, compactHeight - shoulderDepth).rounded(.down)))
+        return min(range.lowerBound, maximum)...maximum
+    }
+
+    static func cornerRadius(_ requested: Double, compactHeight: CGFloat) -> Double {
+        let range = cornerRadiusRange(compactHeight: compactHeight)
+        return min(max(requested, range.lowerBound), range.upperBound)
+    }
+
     static let collapseAnimationDuration: TimeInterval = 0.32
     /// セッションが増えてもノッチが画面下まで伸びないよう、一覧部分だけを制限する。
-    /// 本文と返信を持つ通常のセッション行の高さ。実際の高さはSwiftUI側で測り直す。
-    static let sessionRowEstimatedHeight: CGFloat = 84
+    /// 本文と返信を持つ通常のセッション行の高さ。パネルとSwiftUIで共有する。
+    static let sessionRowEstimatedHeight: CGFloat = 92
+    static let sessionRowSpacing: CGFloat = 6
     /// メニューバー帯と一覧の間隔・下余白。メニューバー自体の高さはtopInsetに含まれる。
-    static let sessionsContentPaddingHeight: CGFloat = 10
+    static let sessionsContentPaddingHeight: CGFloat = 16
+    static let emptySessionsCardHeight: CGFloat = 136
     /// 一覧に一度に見せる件数から高さを決める。これを超えるぶんはスクロールになる。
     static var sessionsListMaxHeight: CGFloat {
         CGFloat(AppearancePreferences.sessionListMaxRows) * sessionRowEstimatedHeight
@@ -582,8 +602,8 @@ enum NotchLayout {
         min(CGFloat(max(count, 0)) * sessionRowEstimatedHeight, sessionsListMaxHeight)
     }
 
-    /// 実測できた後は件数見積りではなく実際の行高を優先する。
-    /// ただし設定した最大表示行ぶんの高さを超えた部分はScrollViewへ任せる。
+    /// 実測値を利用する場合の純粋な高さ計算。設定した最大表示行ぶんの高さを
+    /// 超えた部分はScrollViewへ任せる。通常表示では安定した件数見積りを使う。
     static func sessionsListViewportHeight(
         measuredContentHeight: CGFloat,
         count: Int

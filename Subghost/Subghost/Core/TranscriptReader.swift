@@ -79,6 +79,53 @@ nonisolated enum TranscriptReader {
     /// 応答本文として取り出す最大行数
     static let maxAnswerLines = 40
 
+    /// 記録の冒頭からセッションが開始された元の作業ディレクトリを取り出す。
+    /// CLIがサブディレクトリへ移動しても、元のプロジェクト名を保つために使う。
+    static func sessionRoot(transcriptPath: String) -> String? {
+        guard let text = readHead(path: transcriptPath) else { return nil }
+        return sessionRoot(fromHead: text)
+    }
+
+    static func sessionRoot(fromHead text: String) -> String? {
+        for line in text.split(separator: "\n") {
+            guard let data = line.data(using: .utf8),
+                  let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { continue }
+            if let cwd = record["cwd"] as? String, !cwd.isEmpty {
+                return cwd
+            }
+            if let payload = record["payload"] as? [String: Any],
+               let cwd = payload["cwd"] as? String, !cwd.isEmpty {
+                return cwd
+            }
+        }
+        return nil
+    }
+
+    /// 記録の末尾からセッションのタイトル（/rename の custom-title 優先、無ければ ai-title）を取り出す。
+    static func sessionTitle(inJSONLines text: String) -> String? {
+        var aiTitle: String?
+        for line in text.split(separator: "\n").reversed() {
+            guard line.contains("\"custom-title\"") || line.contains("\"ai-title\"") else { continue }
+            guard let data = line.data(using: .utf8),
+                  let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let type = record["type"] as? String
+            else { continue }
+
+            if type == "custom-title",
+               let title = record["customTitle"] as? String {
+                let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+            if type == "ai-title", aiTitle == nil,
+               let title = record["aiTitle"] as? String {
+                let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { aiTitle = trimmed }
+            }
+        }
+        return aiTitle
+    }
+
     /// 記録の末尾から、直近のAIの応答本文を取り出す
     static func latestAssistantText(transcriptPath: String) -> [String] {
         guard let text = readTail(path: transcriptPath) else { return [] }
@@ -498,6 +545,19 @@ nonisolated enum TranscriptReader {
     }
 
     // MARK: - ファイル読み込み
+
+    /// ファイル先頭（開始ディレクトリ特定用）を読む。
+    static func readHead(path: String, byteLimit: Int = 16 * 1024) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        do {
+            let data = try handle.read(upToCount: byteLimit) ?? Data()
+            guard !data.isEmpty else { return nil }
+            return String(decoding: data, as: UTF8.self)
+        } catch {
+            return nil
+        }
+    }
 
     /// ファイル末尾の一定量を文字列として読む。
     /// 先頭が行の途中で切れる可能性があるため、最初の改行までは捨てる。

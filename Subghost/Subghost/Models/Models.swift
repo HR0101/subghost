@@ -78,7 +78,19 @@ nonisolated struct CLIProfile: Codable, Sendable, Identifiable, Hashable {
         executableNames: ["agy", "antigravity"]
     )
 
-    static let builtins: [CLIProfile] = [.claude, .codex, .antigravity]
+    static let gemini = CLIProfile(
+        id: "gemini",
+        displayName: "Gemini CLI",
+        executableNames: ["gemini"]
+    )
+
+    static let copilot = CLIProfile(
+        id: "copilot",
+        displayName: "Copilot CLI",
+        executableNames: ["copilot", "gh-copilot"]
+    )
+
+    static let builtins: [CLIProfile] = [.claude, .codex, .antigravity, .gemini, .copilot]
 
     /// ビルトインのプロファイルに、ユーザー登録のカスタムエイリアス名を合成して返す。
     /// 実行ファイル名が異なるラッパースクリプト等でも、フック済みセッションのPIDと
@@ -136,11 +148,15 @@ nonisolated struct SessionInfo: Sendable, Identifiable, Hashable {
     let pid: Int32
     /// フックが届いている場合のCLI側セッションID。
     var hookSessionID: String?
+    /// セッション記録の custom-title / ai-title（表示用）
+    var sessionTitle: String?
     /// フック経由で得た作業ディレクトリ名（表示用）
     var projectName: String?
     /// プロセスの作業ディレクトリ（表示用）。
     var workingDirectory: String?
-    /// 動作しているターミナルの名前（表示用）。フック受信時に一度だけ解決する。
+    /// ホストアプリのバンドルID（TERM_PROGRAM / __CFBundleIdentifier から解決）
+    var hostBundleID: String?
+    /// 動作しているターミナルの名前（表示用）。
     var terminalName: String?
 
     var id: String {
@@ -162,9 +178,10 @@ nonisolated struct SessionInfo: Sendable, Identifiable, Hashable {
         return name.isEmpty ? nil : name
     }
 
-    /// ノッチやメニューに出す表示名。ttyではなくフォルダ名を主体にする。
+    /// ノッチやメニューに出す表示名。セッション名（/rename等）→フォルダ名→ttyの順。
     var displayName: String {
-        folderName ?? shortName
+        if let sessionTitle, !sessionTitle.isEmpty { return sessionTitle }
+        return folderName ?? shortName
     }
 
     init(agent: DiscoveredAgent) {
@@ -173,12 +190,25 @@ nonisolated struct SessionInfo: Sendable, Identifiable, Hashable {
         self.pid = agent.pid
     }
 
-    init(hookSource: String, sessionID: String, pid: Int32?, tty: String?, cwd: String?) {
+    init(
+        hookSource: String,
+        sessionID: String,
+        pid: Int32?,
+        tty: String?,
+        cwd: String?,
+        hostBundleID: String? = nil,
+        terminalName: String? = nil
+    ) {
         self.tty = tty ?? ""
         self.profile = CLIProfile.builtins.first { $0.id == hookSource } ?? .codex
         self.pid = pid ?? 0
         self.hookSessionID = sessionID
-        self.projectName = cwd.map { ($0 as NSString).lastPathComponent }
+        self.projectName = cwd.flatMap { path in
+            let name = (path as NSString).lastPathComponent
+            return name.isEmpty ? nil : name
+        }
         self.workingDirectory = cwd
+        self.hostBundleID = hostBundleID
+        self.terminalName = terminalName
     }
 }

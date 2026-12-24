@@ -1,14 +1,15 @@
 # Subghost
 
-Claude Code / Codex CLI のタスク状態をMacのノッチから確認する、SwiftUI製macOS常駐アプリです。
+AI CLI のタスク状態をMacのノッチから確認する、SwiftUI製macOS常駐アプリです。
 
 ## できること
 
 - フックイベントを受信したAI CLIセッションを自動表示
 - 各タスクを `Working`（作業途中）/ `Done`（完了）で表示
+- 作業中のツール実行ステップや `/rename` セッション名、APIエラー詳細をノッチへ反映
 - タスク完了時にノッチ、macOS通知、サウンドで通知
 - 本文表示を許可した場合、CLI本文・送信内容・返答・AIタスクリストをノッチのポップアップで表示
-- 対象のターミナルへ移動
+- 対象のターミナル・エディタへ移動（`TERM_PROGRAM` / バンドルID / TTY から自動判定）
 - 指定したタスクの完了後にMacをスリープ
 - ノッチを見失った場合も使えるメニューバーの復旧メニュー
 
@@ -18,24 +19,25 @@ Subghostは監視専用です。プロンプト、承認、質問への回答を
 ## 動作環境
 
 - macOS 14 Sonoma以降
-- Claude CodeまたはCodex CLI（状態監視にはフック連携が必要）
+- 対応AI CLI（状態監視にはフック連携が必要）
 
 ## 対応CLI
 
-| CLI | 状態監視 |
-| --- | --- |
-| Claude Code | フック連携で対応 |
-| Codex CLI | フック連携で対応 |
-
-Antigravityは利用できるフック機構を確認できていないため、現在は状態監視の対象外です。
+| CLI | 状態監視 | フック定義先 |
+| --- | --- | --- |
+| Claude Code | フック連携で対応 | `~/.claude/settings.json` |
+| Codex CLI | フック連携で対応 | `~/.codex/hooks.json` |
+| Antigravity | フック連携で対応（非介入素通し） | `~/.gemini/config/hooks.json` |
+| Gemini CLI | フック連携で対応（非介入素通し） | `~/.gemini/settings.json` |
+| Copilot CLI | フック連携で対応（非介入素通し） | `~/.copilot/hooks/subghost.json` |
 
 ## セットアップ
 
 1. Subghostを起動する
-2. 設定の「フック連携」で使用するCLIを有効にする
+2. 設定の「統合」で使用するCLIを有効にする
 3. 実行中のCLIを再起動する
 
-Claude Codeは `~/.claude/settings.json`、Codexは `~/.codex/hooks.json` にSubghost用フックを追記します。既存設定は保持し、変更前にバックアップを作成します。Subghostが起動していない場合、フックは何もせず正常終了します。
+各CLIの設定ファイルへSubghost用フックを追記します。既存設定や同じマッチャー内の他ツールフックは保持し、変更前にバックアップを作成します。Subghostが起動していない場合、ブリッジはCLIを待たせず既定の素通し応答だけを行って正常終了します。
 
 現行版はシェル起動設定を変更せず、フック設定だけを監視専用イベントへ更新します。
 

@@ -61,6 +61,7 @@ final class AppCoordinator {
     private var isPointerInside = false
     /// 通知展開で表示中のセッション
     private(set) var notificationSession: MonitoredSession?
+    private(set) var completionCelebrationID = 0
     /// 消音中か（一覧のスピーカーアイコンと連動）。
     /// SoundAlerts.isEnabled はUserDefaultsを都度読むだけの static var で、@Observable の
     /// 変更検知の対象にならない（他クラスの静的プロパティのため）。ここにストアドプロパティとして
@@ -73,7 +74,7 @@ final class AppCoordinator {
 
     @ObservationIgnored private static let hasCompletedOnboardingKey = "hasCompletedOnboarding"
     @ObservationIgnored private static let hookMigrationVersionKey = "hookMigrationVersion"
-    @ObservationIgnored private static let currentHookMigrationVersion = 1
+    @ObservationIgnored private static let currentHookMigrationVersion = 2
 
     private static func hookMigrationKey(for target: HookTarget) -> String {
         "hookMigration.v\(currentHookMigrationVersion).\(target.rawValue)"
@@ -375,6 +376,9 @@ final class AppCoordinator {
         // 上書きしない（実機レビューで指摘: 上書きされた後は自動で戻らなかった）。
         guard mode != .onboarding else { return }
         notificationSession = session
+        if session.state == .completed {
+            completionCelebrationID &+= 1
+        }
         setMode(.notification)
 
         collapseTask?.cancel()
