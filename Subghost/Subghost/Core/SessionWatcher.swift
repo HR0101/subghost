@@ -20,7 +20,7 @@ import Observation
 /// 終了フックを取りこぼして消えたプロセスや、長時間の無通信セッションを安全に整理する。
 ///
 /// 生きているプロセスが `Working` のまま時間経過だけで誤って `Done` にならないよう、
-/// 強制終了や完了扱いへの自動遷移は行わず、`kill(pid, 0)` でプロセス消滅が確定した場合のみ扱う。
+/// 強制終了や完了扱いへの自動遷移は行わず、`proc_pidinfo` でプロセス消滅が確定した場合のみ扱う。
 nonisolated enum SessionLifecycle {
     static let endedGraceInterval: TimeInterval = 60
     static let maxSilenceInterval: TimeInterval = 12 * 3600
@@ -472,7 +472,10 @@ final class SessionWatcher {
 
     private nonisolated static func isProcessAlive(pid: Int32) -> Bool {
         guard pid > 0 else { return false }
-        if kill(pid, 0) == 0 { return true }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        let bytes = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+        if bytes == size { return true }
         return errno == EPERM
     }
 
