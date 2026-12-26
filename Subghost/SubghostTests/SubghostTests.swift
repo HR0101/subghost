@@ -60,30 +60,47 @@ struct NotchPreferencesTests {
         #expect(NotchPreferences.normalizedExpansionAnimationDuration(3) == 1.20)
     }
 
-    @Test func 会話本文は既定で表示する() {
+    @Test func 会話本文は既定で表示しない() {
         let suiteName = "SubghostTests.Appearance.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        #expect(!AppearancePreferences.defaultHidePreviewText)
-        #expect(!NotchPreferences.bool(
+        #expect(AppearancePreferences.defaultHidePreviewText)
+        #expect(NotchPreferences.bool(
             forKey: AppearancePreferences.hidePreviewTextKey,
             default: AppearancePreferences.defaultHidePreviewText,
             defaults: defaults
         ))
     }
 
+    @Test func プライバシー既定値の変更は更新前の動作と明示的な設定を保つ() {
+        func migrated(isExistingUser: Bool, hidePreview: Bool? = nil) -> (hide: Bool?, usage: Bool?) {
+            let suiteName = "SubghostTests.Privacy.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            if let hidePreview { defaults.set(hidePreview, forKey: AppearancePreferences.hidePreviewTextKey) }
+            PrivacyDefaults.migrate(isExistingUser: isExistingUser, defaults: defaults)
+            // 新規の利用者が初回案内を終えた後の起動で、既存扱いにならないことも確かめる
+            PrivacyDefaults.migrate(isExistingUser: true, defaults: defaults)
+            return (defaults.object(forKey: AppearancePreferences.hidePreviewTextKey) as? Bool,
+                    defaults.object(forKey: UsagePreferences.codexCollectionEnabledKey) as? Bool)
+        }
+        #expect(migrated(isExistingUser: false) == (nil, nil))
+        #expect(migrated(isExistingUser: true) == (false, true))
+        #expect(migrated(isExistingUser: true, hidePreview: true) == (true, true))
+    }
+
     @Test func ノッチの既定角丸は従来のコンパクト表示と同じ() {
         #expect(AppearancePreferences.defaultCornerRadius == 12)
     }
 
-    @Test func Codex使用量は既定で取得する() {
+    @Test func Codex使用量は既定で取得しない() {
         let suiteName = "SubghostTests.Usage.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        #expect(UsagePreferences.defaultCodexCollectionEnabled)
-        #expect(NotchPreferences.bool(
+        #expect(!UsagePreferences.defaultCodexCollectionEnabled)
+        #expect(!NotchPreferences.bool(
             forKey: UsagePreferences.codexCollectionEnabledKey,
             default: UsagePreferences.defaultCodexCollectionEnabled,
             defaults: defaults

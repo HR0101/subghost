@@ -104,6 +104,14 @@ nonisolated enum SessionVisibility {
     }
 }
 
+/// 会話記録をどこまで読んだか。記録は追記だけされるため、大きさで変化を判断できる。
+nonisolated struct TranscriptCheckpoint: Equatable {
+    let path: String
+    let size: UInt64
+    /// 応答途中かどうかで取り出す内容が変わるため、状態も含める
+    let state: AIState
+}
+
 /// 監視中のセッション1つ分の可観測状態
 @Observable
 final class MonitoredSession: Identifiable {
@@ -132,6 +140,14 @@ final class MonitoredSession: Identifiable {
     var hiddenAtActivity: Date?
     /// CLIセッション終了フックを受けた時刻。完了を少し見せた後、一覧から掃除する。
     var hookSessionEndedAt: Date?
+
+    /// ターミナル名を調べ終えたtty。見つからなくても繰り返し調べないために持つ。
+    @ObservationIgnored var terminalLookupTTY: String?
+    /// 最後に読んだ会話記録の位置。変化が無ければ読み直しを省く。
+    @ObservationIgnored var transcriptCheckpoint: TranscriptCheckpoint?
+    /// 往復が進むたびに増やす番号。解析中に古くなった結果を捨てるために使う。
+    @ObservationIgnored var transcriptRevision = 0
+    @ObservationIgnored var transcriptRefreshTask: Task<Void, Never>?
 
     /// 直近のタスクが終了イベントを受け取り済みか（重複・遅延イベントの判定に使う）
     private(set) var isTurnFinished = false
@@ -199,14 +215,22 @@ final class SessionWatcher {
     // 実環境に触れる処理。テストでは差し替える。
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored var isProcessAlive: (Int32) -> Bool
-    @ObservationIgnored var terminalNameResolver: @MainActor (String) -> String?
+    @ObservationIgnored var terminalNameResolver: @MainActor (String) async -> String?
+    @ObservationIgnored var discoverAgents: ([CLIProfile]) async -> [DiscoveredAgent]
+    @ObservationIgnored var readTranscript: @Sendable (TranscriptQuery) -> TranscriptSnapshot
     @ObservationIgnored var playSound: @MainActor (AlertSound, SessionInfo) -> Void
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         // プロパティの初期値に書くと、Xcode 16.4ではActor分離違反になる
         isProcessAlive = { SessionWatcher.isProcessAlive(pid: $0) }
-        terminalNameResolver = { TerminalActivator.hostingTerminal(tty: $0)?.displayName }
+        terminalNameResolver = { await TerminalActivator.hostingTerminalName(tty: $0) }
+        discoverAgents = { profiles in
+            await Task.detached(priority: .utility) {
+                await AgentDiscovery.discover(profiles: profiles)
+            }.value
+        }
+        readTranscript = { TranscriptReader.snapshot($0) }
         playSound = { SoundAlerts.shared.play($0, session: $1) }
     }
 
@@ -341,16 +365,14 @@ final class SessionWatcher {
     func pollOnce() async {
         // フック済みセッションのPID・TTY情報を更新する。ここで新規セッションは作らない。
         let profiles = CLIProfile.withCustomAliases(customAliases)
-        // `ps` は同期的なプロセス生成・読み込みを伴うため、メインアクター上で
-        // 実行すると一覧の再描画を止める。結果だけを受け取り、UI更新はここで行う。
-        let agents = await Task.detached(priority: .utility) {
-            await AgentDiscovery.discover(profiles: profiles)
-        }.value
-        reconcile(agents: agents)
+        // `ps` は全プロセスを列挙する重い処理なので、PIDを補完する相手がいるときだけ実行する。
+        // 生存確認は reconcile がPIDごとに行うため、`ps` は要らない。
+        let needsScan = sessions.contains { $0.info.pid <= 0 && !$0.info.tty.isEmpty }
+        reconcile(agents: needsScan ? await discoverAgents(profiles) : [])
 
         refreshCodexUsageIfNeeded()
         await refreshWorkingDirectories()
-        refreshTranscriptContent()
+        await refreshTranscriptContent()
         writeStateDumpIfEnabled()
     }
 
@@ -362,6 +384,8 @@ final class SessionWatcher {
             session.lastUserPrompt = nil
             session.lastReply = nil
             session.transcriptPath = nil
+            session.transcriptCheckpoint = nil
+            session.transcriptRevision += 1
             session.taskList = []
             session.currentStep = nil
             var info = session.info
@@ -371,58 +395,82 @@ final class SessionWatcher {
     }
 
     /// フックで得た記録末尾から、送信内容・返信・タスク・セッションタイトルを更新する。
-    /// 1回の読み込みを各項目で共有し、端末画面の状態には依存しない。
-    private func refreshTranscriptContent() {
-        guard !AppearancePreferences.hidePreviewText else { return }
-        for session in sessions {
-            refreshTranscriptContent(for: session)
+    /// 端末画面の状態には依存しない。
+    private func refreshTranscriptContent() async {
+        for session in sessions { await refreshTranscriptInBackground(for: session) }
+    }
+
+    /// ツール実行のたびに読み直すと、最大256KBの解析がイベントの数だけ走る。
+    /// 続けて届いた分を1回にまとめ、メインアクターの外で解析する。
+    private func scheduleTranscriptRefresh(for session: MonitoredSession) {
+        guard session.transcriptRefreshTask == nil else { return }
+        session.transcriptRefreshTask = Task { [weak self, weak session] in
+            try? await Task.sleep(for: Self.transcriptRefreshDelay)
+            guard let self, let session else { return }
+            session.transcriptRefreshTask = nil
+            await self.refreshTranscriptInBackground(for: session)
         }
     }
 
-    private func refreshTranscriptContent(for session: MonitoredSession) {
+    private static let transcriptRefreshDelay: Duration = .milliseconds(500)
+
+    private func refreshTranscriptInBackground(for session: MonitoredSession) async {
+        guard let (query, checkpoint) = nextTranscriptQuery(for: session) else { return }
+        let revision = session.transcriptRevision
+        let read = readTranscript
+        let snapshot = await Task.detached(priority: .utility) { read(query) }.value
+        // 解析中に往復が進んでいたら、古い内容で上書きしない。
+        // 読み取り済みの記録も進めず、次の機会に読み直す。
+        guard session.transcriptRevision == revision else { return }
+        apply(snapshot, to: session)
+        session.transcriptCheckpoint = checkpoint
+    }
+
+    /// 完了時など、直後の処理が最新の本文を必要とする場合に使う。
+    private func refreshTranscriptNow(for session: MonitoredSession) {
+        guard let (query, checkpoint) = nextTranscriptQuery(for: session) else { return }
+        apply(readTranscript(query), to: session)
+        session.transcriptCheckpoint = checkpoint
+    }
+
+    /// 前回から変化があれば、読み取る内容と、読み終えたときに記録する位置を返す。
+    private func nextTranscriptQuery(
+        for session: MonitoredSession
+    ) -> (query: TranscriptQuery, checkpoint: TranscriptCheckpoint?)? {
+        guard !AppearancePreferences.hidePreviewText else { return nil }
+        var checkpoint: TranscriptCheckpoint?
+        if let path = session.transcriptPath, let size = TranscriptReader.fileSize(path: path) {
+            checkpoint = TranscriptCheckpoint(path: path, size: size, state: session.state)
+            guard checkpoint != session.transcriptCheckpoint else { return nil }
+        }
+        let query = TranscriptQuery(
+            path: session.transcriptPath,
+            claudeSessionID: session.info.profile.id == CLIProfile.claude.id
+                ? session.info.hookSessionID : nil,
+            readsTasksFromTranscript: session.info.profile.id != CLIProfile.claude.id,
+            needsSessionRoot: session.sessionRoot == nil,
+            // 応答途中の本文も表示に追従させる。完了時はStop処理が最終本文を
+            // 確定するため、ここで古い本文を上書きしない。
+            needsAnswer: session.state == .thinking
+        )
+        return (query, checkpoint)
+    }
+
+    private func apply(_ snapshot: TranscriptSnapshot, to session: MonitoredSession) {
         guard !AppearancePreferences.hidePreviewText else { return }
+        var info = session.info
+        if let rootName = snapshot.sessionRootName {
+            session.sessionRoot = rootName
+            info.projectName = rootName
+        }
+        if let title = snapshot.title { info.sessionTitle = title }
+        if info != session.info { session.replaceInfoPreservingState(info) }
 
-        if session.info.profile.id == CLIProfile.claude.id,
-           let sessionID = session.info.hookSessionID,
-           let tasks = TranscriptReader.latestClaudeTaskList(sessionID: sessionID) {
-            session.taskList = tasks
-        }
-
-        guard let path = session.transcriptPath else { return }
-        if session.sessionRoot == nil,
-           let root = TranscriptReader.sessionRoot(transcriptPath: path) {
-            let rootName = (root as NSString).lastPathComponent
-            if !rootName.isEmpty {
-                session.sessionRoot = rootName
-                var info = session.info
-                info.projectName = rootName
-                session.replaceInfoPreservingState(info)
-            }
-        }
-
-        guard let text = TranscriptReader.readTail(path: path) else { return }
-
-        if let title = TranscriptReader.sessionTitle(inJSONLines: text),
-           session.info.sessionTitle != title {
-            var info = session.info
-            info.sessionTitle = title
-            session.replaceInfoPreservingState(info)
-        }
-        if let prompt = TranscriptReader.latestUserText(inJSONLines: text) {
-            session.lastUserPrompt = prompt
-        }
-        if session.info.profile.id != CLIProfile.claude.id,
-           let tasks = TranscriptReader.latestTaskList(inJSONLines: text) {
-            session.taskList = tasks
-        }
-        // 応答途中の本文も一覧・展開表示に追従させる。完了時はStop処理が
-        // 最終本文を確定するため、ここで古い本文を上書きしない。
-        if session.state == .thinking {
-            let answer = TranscriptReader.latestAssistantText(inJSONLines: text)
-            if !answer.isEmpty {
-                session.preview = answer
-                session.lastReply = answer.joined(separator: " ")
-            }
+        if let tasks = snapshot.tasks { session.taskList = tasks }
+        if let prompt = snapshot.userPrompt { session.lastUserPrompt = prompt }
+        if session.state == .thinking, !snapshot.answer.isEmpty {
+            session.preview = snapshot.answer
+            session.lastReply = snapshot.answer.joined(separator: " ")
         }
     }
 
@@ -452,7 +500,7 @@ final class SessionWatcher {
 
     private func refreshCodexUsageIfNeeded(at now: Date = Date()) {
         guard UsagePreferences.isCodexCollectionEnabled else {
-            usageByAgent.removeValue(forKey: CLIProfile.codex.id)
+            if usageByAgent[CLIProfile.codex.id] != nil { clearUsage(for: CLIProfile.codex.id) }
             return
         }
         guard sessions.contains(where: { $0.info.profile.id == "codex" }) else { return }
@@ -519,7 +567,9 @@ final class SessionWatcher {
         // セッションはフック受信時だけに作る。終了フックを受けたもの、および
         // 実行プロセスが既に消滅したもの・12時間以上無通信のセッションを一覧から掃除する。
         let now = Date()
-        sessions.removeAll { session in
+        // 監視対象の配列は、触れるだけで一覧の再描画が走る。変化があるときだけ書き換える。
+        var expiredIDs: Set<String> = []
+        for session in sessions {
             let alive = session.info.pid > 0
                 && (incoming[session.info.id] != nil || isProcessAlive(session.info.pid))
             switch SessionLifecycle.evaluate(
@@ -530,18 +580,18 @@ final class SessionWatcher {
                 at: now
             ) {
             case .remove:
-                return true
+                expiredIDs.insert(session.id)
             case .markDead:
                 session.hookSessionEndedAt = now
                 if session.state == .thinking {
                     session.state = .idle
                     session.currentStep = nil
                 }
-                return false
             case .keep:
-                return false
+                break
             }
         }
+        if !expiredIDs.isEmpty { sessions.removeAll { expiredIDs.contains($0.id) } }
 
         for session in sessions {
             let matchedAgent: DiscoveredAgent?
@@ -566,15 +616,12 @@ final class SessionWatcher {
             // 同じプロセスを指すセッションが既にあれば、IDを重複させない
             guard refreshed.id == previousID
                 || !sessions.contains(where: { $0.info.id == refreshed.id }) else { continue }
-            refreshed.terminalName = session.info.terminalName ?? resolveTerminalName(for: refreshed)
-            session.replaceInfoPreservingState(refreshed)
+            refreshed.terminalName = session.info.terminalName
+            if refreshed != session.info { session.replaceInfoPreservingState(refreshed) }
             if activeSessionName == previousID { activeSessionName = refreshed.id }
         }
 
-        // 表示順を安定させる（CLI種別 → tty）
-        sessions.sort {
-            ($0.info.profile.id, $0.info.tty) < ($1.info.profile.id, $1.info.tty)
-        }
+        sortSessions()
 
         // 選んでいたセッションが終了したら、ユーザー指定は解除して自動選択に戻す
         if let name = activeSessionName, !sessions.contains(where: { $0.info.id == name }) {
@@ -591,14 +638,28 @@ final class SessionWatcher {
         }
     }
 
-    /// そのセッションが動いているターミナルの名前を求める
-    private func resolveTerminalName(for info: SessionInfo) -> String? {
-        resolveTerminalName(tty: info.tty)
+    /// 表示順を安定させる（CLI種別 → tty → ID）
+    private func sortSessions() {
+        let sorted = sessions.sorted {
+            ($0.info.profile.id, $0.info.tty, $0.id) < ($1.info.profile.id, $1.info.tty, $1.id)
+        }
+        if !sorted.elementsEqual(sessions, by: ===) { sessions = sorted }
     }
 
-    private func resolveTerminalName(tty: String?) -> String? {
-        guard let tty, !tty.isEmpty else { return nil }
-        return terminalNameResolver(tty)
+    /// ターミナル名が分からないセッションについて、動いているターミナルを調べる。
+    /// `ps` を伴うため、フックの処理とは切り離し、1つのttyにつき1度だけ行う。
+    private func resolveMissingTerminalNames() async {
+        for session in sessions {
+            let tty = session.info.tty
+            guard session.info.terminalName == nil, !tty.isEmpty,
+                  session.terminalLookupTTY != tty else { continue }
+            session.terminalLookupTTY = tty
+            guard let name = await terminalNameResolver(tty),
+                  session.info.tty == tty, session.info.terminalName == nil else { continue }
+            var info = session.info
+            info.terminalName = name
+            session.replaceInfoPreservingState(info)
+        }
     }
 
     // MARK: - 表示対象の切替 (設計書 4.3: 複数セッションの選択)
@@ -748,15 +809,12 @@ final class SessionWatcher {
             if info.hostBundleID == nil, let bundleID = request.bundleID, !bundleID.isEmpty {
                 info.hostBundleID = bundleID
             }
-            if info.terminalName == nil {
-                info.terminalName = resolveTerminalName(for: info)
-            }
         }
         // PID不明で仮作成したセッションへの補完と、別プロセスで再開された会話の引っ越し
         if let pid = request.pid, pid != info.pid {
             if info.pid > 0, resolvedHost == nil {
                 info.hostBundleID = request.bundleID
-                info.terminalName = resolveTerminalName(tty: request.tty)
+                info.terminalName = nil
             }
             let hydrated = SessionInfo(
                 hookSource: info.profile.id,
@@ -772,7 +830,7 @@ final class SessionWatcher {
             merged.projectName = info.projectName
             info = merged
         }
-        session.replaceInfoPreservingState(info)
+        if info != session.info { session.replaceInfoPreservingState(info) }
         if activeSessionName == previousID { activeSessionName = info.id }
         if outcome != .keepState { session.lastActivityAt = Date() }
         if SessionTransition.revivesSession(outcome) { session.hookSessionEndedAt = nil }
@@ -788,6 +846,7 @@ final class SessionWatcher {
 
         // 会話本文の表示を明示的に有効にしている場合だけ記録を読む。
         if !AppearancePreferences.hidePreviewText {
+            if outcome != .work || event.kind == .userPromptSubmit { session.transcriptRevision += 1 }
             if event.kind == .userPromptSubmit {
                 // 新しい往復が始まったら、前の返信とタスクを混ぜない。
                 session.preview = []
@@ -802,11 +861,14 @@ final class SessionWatcher {
                           let prompt = TranscriptReader.latestUserText(transcriptPath: path) {
                     session.lastUserPrompt = prompt
                 }
+            } else if outcome == .work {
+                scheduleTranscriptRefresh(for: session)
             } else {
-                refreshTranscriptContent(for: session)
+                refreshTranscriptNow(for: session)
             }
         }
         applyHook(event: event, outcome: outcome, to: session)
+        Task { await resolveMissingTerminalNames() }
         writeStateDumpIfEnabled(trigger: "hook:\(event.kind.rawValue)")
     }
 
@@ -854,7 +916,7 @@ final class SessionWatcher {
             ? SessionMatcher.placeholderSessionID(
                 source: request.source, detail: event.cwd ?? request.tty)
             : event.sessionID
-        var info = SessionInfo(
+        let info = SessionInfo(
             hookSource: request.source,
             sessionID: effectiveSessionID,
             pid: request.pid,
@@ -863,12 +925,9 @@ final class SessionWatcher {
             hostBundleID: resolvedHost?.bundleID ?? request.bundleID,
             terminalName: resolvedHost?.displayName
         )
-        if info.terminalName == nil {
-            info.terminalName = resolveTerminalName(for: info)
-        }
         let session = MonitoredSession(info: info)
         sessions.append(session)
-        sessions.sort { ($0.info.profile.id, $0.info.id) < ($1.info.profile.id, $1.info.id) }
+        sortSessions()
         if activeSessionName == nil
             || !sessions.contains(where: { $0.info.id == activeSessionName }) {
             isActiveSessionUserChosen = false

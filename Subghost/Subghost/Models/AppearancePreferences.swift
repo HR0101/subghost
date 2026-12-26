@@ -67,11 +67,14 @@ nonisolated enum AppearancePreferences {
 
     /// 応答本文のプレビューをノッチと履歴で伏せる。
     /// 画面共有や録画のときに、会話の中身が映り込まないようにするため。
-    /// 通常利用ではノッチの主目的である会話の確認を優先し、既定では表示する。
-    static let defaultHidePreviewText = false
+    /// 会話の記録を読むかどうかは利用者が選ぶ。既定では読まない（PRIVACY.md）。
+    static let defaultHidePreviewText = true
+
+    /// テストで、利用者の設定を書き換えずに表示の有無を切り替える。
+    @TaskLocal static var hidePreviewTextOverride: Bool?
 
     static var hidePreviewText: Bool {
-        NotchPreferences.bool(forKey: hidePreviewTextKey, default: defaultHidePreviewText)
+        hidePreviewTextOverride ?? NotchPreferences.bool(forKey: hidePreviewTextKey, default: defaultHidePreviewText)
     }
 
     /// 伏せ字にすべきときはプレースホルダを返す
@@ -87,5 +90,31 @@ nonisolated enum AppearancePreferences {
 
     private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
         min(max(value, range.lowerBound), range.upperBound)
+    }
+}
+
+// MARK: - プライバシー既定値の移行
+
+/// 本文表示とCodex使用量の取得は、以前は既定で有効だった。
+///
+/// 既定値だけを無効へ変えると、設定に触れていない利用者の表示が突然消え、
+/// 保存済みの履歴も復元できない形で伏せられる。更新前から使っている場合は
+/// それまでの動作を明示的な設定として残し、新しい既定値は新規の利用者から適用する。
+nonisolated enum PrivacyDefaults {
+    static let versionKey = "privacyDefaultsVersion"
+    private static let currentVersion = 1
+
+    static func migrate(isExistingUser: Bool, defaults: UserDefaults = .standard) {
+        guard defaults.integer(forKey: versionKey) < currentVersion else { return }
+        defaults.set(currentVersion, forKey: versionKey)
+        guard isExistingUser else { return }
+
+        let previousValues: [(key: String, value: Bool)] = [
+            (AppearancePreferences.hidePreviewTextKey, false),
+            (UsagePreferences.codexCollectionEnabledKey, true),
+        ]
+        for (key, value) in previousValues where defaults.object(forKey: key) == nil {
+            defaults.set(value, forKey: key)
+        }
     }
 }

@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import Observation
 import Testing
 @testable import Subghost
 
@@ -16,6 +17,7 @@ final class WatcherHarness {
     let watcher: SessionWatcher
     let source: String
     var livingPIDs: Set<Int32> = [101, 102]
+    private(set) var scanCount = 0
     private(set) var completions: [String] = []
     private(set) var sounds: [AlertSound] = []
     private let suiteName = "SubghostTests.\(UUID().uuidString)"
@@ -25,6 +27,10 @@ final class WatcherHarness {
         watcher = SessionWatcher(defaults: UserDefaults(suiteName: suiteName) ?? .standard)
         watcher.terminalNameResolver = { _ in nil }
         watcher.isProcessAlive = { [weak self] in self?.livingPIDs.contains($0) ?? false }
+        watcher.discoverAgents = { [weak self] _ in
+            self?.scanCount += 1
+            return []
+        }
         watcher.playSound = { [weak self] sound, _ in self?.sounds.append(sound) }
         watcher.onEvent = { [weak self] session, event in
             if case .becameCompleted = event { self?.completions.append(session.id) }
@@ -277,4 +283,118 @@ struct SessionIdentityTests {
         #expect(SessionMatcher.match(
             query, in: harness.watcher.sessions.map(\.info), isProcessAlive: { _ in true }) == nil)
     }
+}
+
+// MARK: - 負荷
+
+@MainActor
+struct MonitoringCostTests {
+
+    @Test func PIDが分かっていればプロセス一覧を調べない() async {
+        let harness = WatcherHarness()
+        await harness.watcher.pollOnce()
+        await harness.send("UserPromptSubmit")
+        await harness.watcher.pollOnce()
+        #expect(harness.scanCount == 0)
+
+        await harness.send("UserPromptSubmit", sessionID: "B", pid: nil, tty: "/dev/ttys102")
+        await harness.watcher.pollOnce()
+        #expect(harness.scanCount == 1)
+    }
+
+    @Test func 変化の無いポーリングでは一覧を更新しない() async {
+        let harness = WatcherHarness()
+        await harness.send("UserPromptSubmit", sessionID: "A", pid: 101, tty: "/dev/ttys101")
+        await harness.send("UserPromptSubmit", sessionID: "B", pid: 102, tty: "/dev/ttys102")
+        let changed = ChangeFlag()
+        withObservationTracking {
+            _ = harness.watcher.sessions.map { ($0.info, $0.state) }
+        } onChange: {
+            changed.set()
+        }
+        await harness.watcher.pollOnce()
+        #expect(!changed.isSet)
+    }
+
+    @Test func 記録を読んでいる間に完了しても最新の返答を残す() async throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SubghostTests-\(UUID().uuidString).jsonl")
+        try Data("1".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        let harness = WatcherHarness()
+        let reader = StalledTranscriptReader(answers: ["途中", "古い返答", "最終返答"], stalledRead: 2)
+        harness.watcher.readTranscript = { reader.read($0) }
+
+        await AppearancePreferences.$hidePreviewTextOverride.withValue(false) {
+            await harness.send("UserPromptSubmit", ["prompt": "依頼", "transcript_path": file.path])
+            await harness.watcher.pollOnce()
+            #expect(harness.watcher.sessions.first?.preview == ["途中"])
+
+            try? Data("12".utf8).write(to: file)
+            let poll = Task { await harness.watcher.pollOnce() }
+            await reader.waitUntilStalled()
+            await harness.send("Stop", ["transcript_path": file.path])
+            #expect(harness.watcher.sessions.first?.lastReply == "最終返答")
+
+            reader.resume()
+            await poll.value
+            #expect(harness.watcher.sessions.first?.lastReply == "最終返答")
+            #expect(harness.watcher.sessions.first?.preview == ["最終返答"])
+        }
+    }
+
+    @Test func Codexの記録は会話が一致するものだけを使う() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SubghostTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (day, id) in [("2026/12/09", "aaa"), ("2026/12/27", "bbb")] {
+            let folder = root.appendingPathComponent(day, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data().write(to: folder.appendingPathComponent("rollout-\(id).jsonl"))
+        }
+        #expect(CodexRollout.latestPath(in: root)?.hasSuffix("rollout-bbb.jsonl") == true)
+        #expect(CodexRollout.matchingPath(sessionID: "aaa", in: root)?.hasSuffix("rollout-aaa.jsonl") == true)
+        #expect(CodexRollout.matchingPath(sessionID: "zzz", in: root) == nil)
+        #expect(CodexRollout.matchingPath(sessionID: nil, in: root) == nil)
+    }
+}
+
+/// 指定した回の読み取りを、再開の合図まで止める読み取り役
+private nonisolated final class StalledTranscriptReader: @unchecked Sendable {
+    private let lock = NSLock()
+    private let answers: [String]
+    private let stalledRead: Int
+    private var readCount = 0
+    private let gate = DispatchSemaphore(value: 0)
+    private let stalled = AsyncStream<Void>.makeStream()
+
+    init(answers: [String], stalledRead: Int) {
+        self.answers = answers
+        self.stalledRead = stalledRead
+    }
+
+    func read(_ query: TranscriptQuery) -> TranscriptSnapshot {
+        let count = lock.withLock { readCount += 1; return readCount }
+        if count == stalledRead {
+            stalled.continuation.yield()
+            gate.wait()
+        }
+        var snapshot = TranscriptSnapshot()
+        if query.needsAnswer { snapshot.answer = [answers[min(count, answers.count) - 1]] }
+        return snapshot
+    }
+
+    func waitUntilStalled() async {
+        for await _ in stalled.stream { return }
+    }
+
+    func resume() { gate.signal() }
+}
+
+private final class ChangeFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.withLock { value = true } }
+    var isSet: Bool { lock.withLock { value } }
 }

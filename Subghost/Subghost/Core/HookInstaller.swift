@@ -41,7 +41,7 @@ nonisolated enum HookTarget: String, CaseIterable, Identifiable, Sendable {
 
     /// フック定義を書き込むファイル
     var settingsURL: URL {
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        let home = HookInstaller.homeDirectory
         switch self {
         case .claude: return home.appendingPathComponent(".claude/settings.json")
         case .codex: return home.appendingPathComponent(".codex/hooks.json")
@@ -98,7 +98,7 @@ nonisolated enum HookTarget: String, CaseIterable, Identifiable, Sendable {
     var isLikelyInstalled: Bool {
         let fm = FileManager.default
         if self == .antigravity {
-            let home = fm.homeDirectoryForCurrentUser
+            let home = HookInstaller.homeDirectory
             return fm.fileExists(atPath: home.appendingPathComponent(".gemini/antigravity-cli").path)
                 || fm.fileExists(atPath: home.appendingPathComponent(".gemini/config").path)
                 || fm.fileExists(atPath: home.appendingPathComponent(".gemini").path)
@@ -129,6 +129,9 @@ nonisolated enum HookTarget: String, CaseIterable, Identifiable, Sendable {
 
 nonisolated enum HookInstaller {
 
+    /// 設定ファイルとブリッジを置く基準。テストでは一時フォルダへ差し替える。
+    @TaskLocal static var homeDirectory = FileManager.default.homeDirectoryForCurrentUser
+
     /// Subghostが追加したフックを見分けるための目印
     static let marker = "subghost-bridge"
 
@@ -141,7 +144,7 @@ nonisolated enum HookInstaller {
     /// Unixドメインソケットのパスは sockaddr_un.sun_path（macOSでは104バイト）に収める必要があるため、
     /// "Application Support" のような長いパスは使わずホーム直下の短い名前にする。
     static var supportDirectory: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        homeDirectory
             .appendingPathComponent(".subghost", isDirectory: true)
     }
 
@@ -203,9 +206,6 @@ nonisolated enum HookInstaller {
 
         emit_passthrough() {
             case "$SRC:$EV" in
-                antigravity:PreToolUse)
-                    printf '{"decision":"ask"}\\n'
-                    ;;
                 copilot:permissionRequest|copilot:PermissionRequest)
                     printf '{"permissionDecision":"ask"}\\n'
                     ;;
@@ -515,8 +515,6 @@ nonisolated enum HookInstaller {
 
     private static func passthroughPayload(source: String, event: String) -> String? {
         switch (source, event) {
-        case ("antigravity", "PreToolUse"):
-            return #"{"decision":"ask"}"#
         case ("copilot", "permissionRequest"), ("copilot", "PermissionRequest"):
             return #"{"permissionDecision":"ask"}"#
         case ("antigravity", _), ("gemini", _), ("copilot", _):
