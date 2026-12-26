@@ -1096,6 +1096,14 @@ struct HookInstallerTests {
         #expect(HookInstaller.containsMarker(in: patched))
     }
 
+    @Test(arguments: HookTarget.allCases)
+    func 登録済みの設定へ重ねて登録しても内容が変わらない(target: HookTarget) {
+        // 変わらないことを前提に、移行時の不要な書き換え（Codexの信頼の再承認）を省いている
+        let once = HookInstaller.addHooks(to: [:], scriptPath: "/tmp/bridge", target: target)
+        let twice = HookInstaller.addHooks(to: once, scriptPath: "/tmp/bridge", target: target)
+        #expect(NSDictionary(dictionary: once).isEqual(to: twice))
+    }
+
     @Test func 二重登録しない() {
         var root: [String: Any] = [:]
         root = HookInstaller.addHooks(to: root, scriptPath: "/tmp/subghost-bridge")

@@ -74,7 +74,7 @@ final class AppCoordinator {
 
     @ObservationIgnored private static let hasCompletedOnboardingKey = "hasCompletedOnboarding"
     @ObservationIgnored private static let hookMigrationVersionKey = "hookMigrationVersion"
-    @ObservationIgnored private static let currentHookMigrationVersion = 2
+    @ObservationIgnored private static let currentHookMigrationVersion = 3
 
     private static func hookMigrationKey(for target: HookTarget) -> String {
         "hookMigration.v\(currentHookMigrationVersion).\(target.rawValue)"
@@ -171,7 +171,7 @@ final class AppCoordinator {
             guard !defaults.bool(forKey: targetKey) else { continue }
 
             do {
-                try HookInstaller.install(target)
+                if !HookInstaller.isUpToDate(target) { try HookInstaller.install(target) }
                 defaults.set(true, forKey: targetKey)
             } catch {
                 migrationSucceeded = false

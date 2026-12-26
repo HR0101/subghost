@@ -15,6 +15,7 @@ SubghostはSwiftUI製のmacOSメニューバー／ノッチ常駐アプリです
 - `Core/HookInstaller.swift`: Claude/Codex設定への監視フックの安全な追加・解除
 - `Core/HookServer.swift`: Unixドメインソケット上のローカルHTTP受信
 - `Core/SessionWatcher.swift`: プロセス照合、フック状態、診断情報
+- `Core/SessionRules.swift`: 状態遷移とセッション照合の純粋ロジック
 - `Core/TranscriptReader.swift`: 本文表示を明示的に有効にした場合だけ記録末尾を読む
 - `UI/AppCoordinator.swift`: 監視イベントを通知、履歴、サウンド、スリープへ伝播
 - `UI/NotchView.swift`: ノッチUI
@@ -26,10 +27,10 @@ SubghostはSwiftUI製のmacOSメニューバー／ノッチ常駐アプリです
 
 フックの対応付けは次の順です。
 
-1. CLIの`session_id`
-2. PID
-3. 候補が1件だけのTTY
-4. 候補が1件だけの作業フォルダ
+1. PID
+2. CLIの`session_id`（元のPIDが生きていれば別セッションとする）
+3. 候補が1件だけのTTY（PIDが食い違う候補は除く）
+4. 候補が1件だけの作業フォルダ（PIDか`session_id`が食い違う候補は除く）
 
 ## フックの安全性
 
