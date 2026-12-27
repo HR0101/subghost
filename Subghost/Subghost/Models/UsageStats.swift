@@ -91,6 +91,19 @@ nonisolated struct UsageStats: Sendable, Equatable {
     let updatedAt: Date
 
     var hasAny: Bool { fiveHour != nil || sevenDay != nil }
+
+    /// 使用率が高いほうの枠だけを残す。表示の幅が足りないとき、先に上限へ届く枠を優先する。
+    var keepingHighestWindow: UsageStats {
+        guard let fiveHour, let sevenDay else { return self }
+        let keepsFiveHour = fiveHour.usedPercent >= sevenDay.usedPercent
+        return UsageStats(
+            agentID: agentID,
+            fiveHour: keepsFiveHour ? fiveHour : nil,
+            sevenDay: keepsFiveHour ? nil : sevenDay,
+            contextUsedPercent: contextUsedPercent,
+            updatedAt: updatedAt
+        )
+    }
 }
 
 // MARK: - 解析

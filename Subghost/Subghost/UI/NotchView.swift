@@ -845,44 +845,15 @@ struct NotchView: View {
     /// 物理ノッチの左右にあるメニューバー帯を、情報と操作の置き場として使う。
     private var sessionsMenuBar: some View {
         HStack(spacing: 0) {
-            HStack(spacing: 6) {
-                if !coordinator.watcher.visibleSessions.isEmpty {
-                    StateDot(
-                        state: coordinator.watcher.activeSession?.state ?? .idle,
-                        pulsing: false,
-                        size: 6
-                    )
-                }
-                Text("セッション")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(SubghostTheme.textPrimary)
-                    .lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-                Text("\(coordinator.watcher.visibleSessions.count)")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(SubghostTheme.textMuted)
-                if let usage = coordinator.watcher.usage {
-                    let others = coordinator.watcher.allUsage
-                    Button {
-                        if others.count > 1 { showAllUsage.toggle() }
-                    } label: {
-                        HStack(spacing: 4) {
-                            UsageBadge(usage: usage, showsRemainingTime: false)
-                            if others.count > 1 {
-                                Image(systemName: showAllUsage ? "chevron.up" : "chevron.down")
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundStyle(SubghostTheme.textMuted)
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .help(others.count > 1 ? "他のAIの使用量も表示" : "レート制限の消費率")
-                    .accessibilityLabel(others.count > 1 ? "使用量。他のAIの使用量も表示" : "レート制限の消費率")
-                    .popover(isPresented: $showAllUsage, arrowEdge: .bottom) {
-                        UsagePopover(items: others)
-                    }
-                }
+            // 使用量まで並べると幅が足りないことがある。文字を折り返させず、
+            // 見出し、使用率の低い枠の順に省く。
+            ViewThatFits(in: .horizontal) {
+                sessionsMenuBarStatus(showsTitle: true, showsAllWindows: true)
+                sessionsMenuBarStatus(showsTitle: false, showsAllWindows: true)
+                sessionsMenuBarStatus(showsTitle: false, showsAllWindows: false)
+            }
+            .popover(isPresented: $showAllUsage, arrowEdge: .bottom) {
+                UsagePopover(items: coordinator.watcher.allUsage)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
 
@@ -968,6 +939,54 @@ struct NotchView: View {
         .frame(height: topInset)
     }
 
+    /// メニューバー帯の左側に出す、件数と使用量。
+    private func sessionsMenuBarStatus(showsTitle: Bool, showsAllWindows: Bool) -> some View {
+        let count = coordinator.watcher.visibleSessions.count
+
+        return HStack(spacing: 6) {
+            if count > 0 {
+                StateDot(
+                    state: coordinator.watcher.activeSession?.state ?? .idle,
+                    pulsing: false,
+                    size: 6
+                )
+            }
+            if showsTitle {
+                Text("セッション")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(SubghostTheme.textPrimary)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            Text("\(count)")
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(SubghostTheme.textMuted)
+                .accessibilityLabel(showsTitle ? "\(count)" : "セッション \(count)")
+            if let usage = coordinator.watcher.usage {
+                let hasOthers = coordinator.watcher.allUsage.count > 1
+                Button {
+                    if hasOthers { showAllUsage.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        UsageBadge(
+                            usage: showsAllWindows ? usage : usage.keepingHighestWindow,
+                            showsRemainingTime: false
+                        )
+                        if hasOthers {
+                            Image(systemName: showAllUsage ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundStyle(SubghostTheme.textMuted)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .help(hasOthers ? "他のAIの使用量も表示" : "レート制限の消費率")
+                .accessibilityLabel(hasOthers ? "使用量。他のAIの使用量も表示" : "レート制限の消費率")
+            }
+        }
+    }
+
     /// 一覧の先頭に出す、スリープ予約の状況。
     ///
     /// 予約したこと自体を忘れると「なぜか勝手に寝る」ようにしか見えない。
@@ -1000,7 +1019,10 @@ struct NotchView: View {
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
                 }
-                .buttonStyle(NotchSecondaryButtonStyle(cornerRadius: SubghostTheme.radiusControl))
+                .buttonStyle(NotchSecondaryButtonStyle(
+                    cornerRadius: SubghostTheme.radiusControl,
+                    isOnHighlight: true
+                ))
             }
         } else if scheduler.isReserved {
             sleepBannerFrame {
@@ -1023,7 +1045,10 @@ struct NotchView: View {
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
                 }
-                .buttonStyle(NotchSecondaryButtonStyle(cornerRadius: SubghostTheme.radiusControl))
+                .buttonStyle(NotchSecondaryButtonStyle(
+                    cornerRadius: SubghostTheme.radiusControl,
+                    isOnHighlight: true
+                ))
             }
         }
     }
@@ -2048,6 +2073,7 @@ struct UsageBadge: View {
 
     var body: some View {
         content
+        .lineLimit(1)
         .help("\(agentLabel) のレート制限の消費率と、リセットまでの残り時間")
         // 「5h 68% 48m」は目で拾う前提の圧縮表記なので、読み上げは言葉に開く。
         .accessibilityElement(children: .ignore)

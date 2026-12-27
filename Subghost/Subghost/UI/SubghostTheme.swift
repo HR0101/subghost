@@ -413,21 +413,29 @@ extension View {
 /// ノッチの補助ボタン。
 struct NotchSecondaryButtonStyle: ButtonStyle {
     var cornerRadius: CGFloat = SubghostTheme.radiusControl
+    /// `notchHighlight` の面の上に置く場合は true。同じ色の面に埋もれないよう一段明るくする。
+    var isOnHighlight = false
 
     func makeBody(configuration: Configuration) -> some View {
-        NotchSecondaryButtonBody(configuration: configuration, cornerRadius: cornerRadius)
+        NotchSecondaryButtonBody(
+            configuration: configuration,
+            cornerRadius: cornerRadius,
+            isOnHighlight: isOnHighlight
+        )
     }
 }
 
 private struct NotchSecondaryButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let cornerRadius: CGFloat
+    let isOnHighlight: Bool
     @State private var isHovering = false
     @Environment(\.isEnabled) private var isEnabled
 
     private var fillColor: Color {
-        if configuration.isPressed { return SubghostTheme.surfacePressed }
-        return isHovering ? SubghostTheme.surfacePressed : SubghostTheme.surfaceRaised
+        let isEmphasized = configuration.isPressed || isHovering
+        if isOnHighlight { return .white.opacity(isEmphasized ? 0.16 : 0.10) }
+        return isEmphasized ? SubghostTheme.surfacePressed : SubghostTheme.surfaceRaised
     }
 
     var body: some View {
