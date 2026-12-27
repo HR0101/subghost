@@ -179,9 +179,10 @@ nonisolated enum HookEventDecoder {
             sessionID: Self.sessionID(in: dict, fallback: fallbackSessionID),
             cwd: Self.cwd(in: dict, fallback: fallbackCwd),
             transcriptPath: Self.transcriptPath(in: dict),
-            prompt: kind == .userPromptSubmit ? SecretMasker.mask(Self.prompt(in: dict)) : nil,
+            prompt: kind == .userPromptSubmit ? Self.prompt(in: dict).map { SecretMasker.mask($0) } : nil,
             lastAssistantMessage: (kind == .stop || kind == .subagentStop || kind == .stopFailure)
-                ? SecretMasker.mask(Self.lastAssistantMessage(in: dict, includeMessageFallback: kind == .stop))
+                ? Self.lastAssistantMessage(in: dict, includeMessageFallback: kind == .stop)
+                    .map { SecretMasker.mask($0) }
                 : nil,
             toolName: toolName,
             stepLabel: stepLabel,

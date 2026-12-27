@@ -19,10 +19,6 @@ nonisolated enum SecretMasker {
         return rules.reduce(text) { $1.apply(to: $0) }
     }
 
-    static func mask(_ text: String?) -> String? {
-        text.map { mask($0) }
-    }
-
     // MARK: - 規則
 
     /// 正規表現1つ分の規則。

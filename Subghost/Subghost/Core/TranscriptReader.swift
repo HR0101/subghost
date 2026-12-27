@@ -64,7 +64,7 @@ nonisolated struct AITaskItem: Identifiable, Codable, Sendable, Equatable {
         self.id = id
         self.title = SecretMasker.mask(title)
         self.status = status
-        self.activeForm = SecretMasker.mask(activeForm)
+        self.activeForm = activeForm.map { SecretMasker.mask($0) }
     }
 }
 
