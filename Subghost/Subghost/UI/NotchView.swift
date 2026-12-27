@@ -477,10 +477,10 @@ struct NotchView: View {
                                 .textSelection(.enabled)
                         }
                     }
-                    .padding(12)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
                 }
                 .frame(maxWidth: .infinity, maxHeight: 210, alignment: .leading)
-                .notchCard(tier: .recessed)
             } else if AppearancePreferences.hidePreviewText {
                 Text("会話本文はプライバシー設定で非表示です")
                     .font(.system(size: 12))
@@ -604,7 +604,7 @@ struct NotchView: View {
                 }
             }
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 12)
         .padding(.bottom, 2)
     }
 
@@ -627,7 +627,7 @@ struct NotchView: View {
         let displayedPrompt = prompt.map(AppearancePreferences.maskedPreview)
         let displayedReply = AppearancePreferences.maskedPreview(reply)
         return ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 16) {
                 if let displayedPrompt, !displayedPrompt.isEmpty {
                     previewSection(
                         title: "送信内容",
@@ -648,10 +648,10 @@ struct NotchView: View {
                     taskListSection(tasks)
                 }
             }
-            .padding(14)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
         }
         .frame(maxWidth: .infinity, maxHeight: 300, alignment: .leading)
-        .notchCard(tier: .recessed)
     }
 
     private func taskListSection(_ tasks: [AITaskItem]) -> some View {
@@ -705,22 +705,6 @@ struct NotchView: View {
                     .foregroundStyle(SubghostTheme.textMuted)
             }
         }
-        .padding(9)
-        .background(
-            RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
-                .fill(Color.black.opacity(0.26))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.09), Color.white.opacity(0.02)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1
-                )
-        )
     }
 
     private func previewSection(
@@ -741,22 +725,7 @@ struct NotchView: View {
 
             MarkdownPreviewText(markdown: markdown)
         }
-        .padding(isPrompt ? 10 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            if isPrompt {
-                RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
-                    .fill(Color.black.opacity(0.28))
-            }
-        }
-        .overlay(alignment: .leading) {
-            if isPrompt {
-                RoundedRectangle(cornerRadius: 1, style: .continuous)
-                    .fill(SubghostTheme.hairlineStrong)
-                    .frame(width: 2)
-                    .padding(.vertical, 8)
-            }
-        }
     }
 
     // MARK: - 展開（一覧）：複数CLIをまとめて見る
@@ -871,7 +840,6 @@ struct NotchView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, minHeight: NotchLayout.emptySessionsCardHeight, alignment: .leading)
-        .notchCard()
     }
 
     /// 物理ノッチの左右にあるメニューバー帯を、情報と操作の置き場として使う。
@@ -1008,7 +976,7 @@ struct NotchView: View {
     private var sleepReservationBanner: some View {
         let scheduler = coordinator.sleepScheduler
         if let countdown = scheduler.countdown {
-            sleepBannerFrame(isCountdown: true) {
+            sleepBannerFrame {
                 Image(systemName: "moon.zzz")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(countdown.isPaused ? SubghostTheme.textMuted : SubghostTheme.accent)
@@ -1035,7 +1003,7 @@ struct NotchView: View {
                 .buttonStyle(NotchSecondaryButtonStyle(cornerRadius: SubghostTheme.radiusControl))
             }
         } else if scheduler.isReserved {
-            sleepBannerFrame(isCountdown: false) {
+            sleepBannerFrame {
                 Image(systemName: "moon.zzz")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(SubghostTheme.textSecondary)
@@ -1060,20 +1028,12 @@ struct NotchView: View {
         }
     }
 
-    private func sleepBannerFrame<Content: View>(
-        isCountdown: Bool,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
+    private func sleepBannerFrame<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 8) { content() }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .notchCard(
-                tier: .elevated,
-                cornerRadius: SubghostTheme.radiusCard,
-                accent: isCountdown ? SubghostTheme.accent : nil,
-                emphasized: isCountdown
-            )
+            .notchHighlight(true)
     }
 
     // MARK: - 展開（履歴）：見逃したイベントを確認
@@ -1123,7 +1083,6 @@ struct NotchView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: 120)
-                .notchCard(tier: .standard, cornerRadius: SubghostTheme.radiusCard)
             } else {
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 4) {
@@ -1166,7 +1125,6 @@ struct NotchView: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
                     .background(Capsule(style: .continuous).fill(Color.white.opacity(0.08)))
-                    .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75))
                 if coordinator.onboardingStep != .done {
                     Button("スキップ") { coordinator.skipOnboarding() }
                         .buttonStyle(.plain)
@@ -1194,8 +1152,8 @@ struct NotchView: View {
 
             onboardingStepContent
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .notchCard(tier: .standard, cornerRadius: SubghostTheme.radiusCard)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
 
             HStack {
                 Spacer()
@@ -1325,7 +1283,6 @@ struct NotchView: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
             .background(Capsule(style: .continuous).fill(Color.white.opacity(0.06)))
-            .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75))
     }
 
     private func onboardingHookRow(_ target: HookTarget) -> some View {
@@ -1349,7 +1306,6 @@ struct NotchView: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2.5)
                     .background(Capsule(style: .continuous).fill(SubghostTheme.positive.opacity(0.14)))
-                    .overlay(Capsule(style: .continuous).strokeBorder(SubghostTheme.positive.opacity(0.28), lineWidth: 0.75))
                 } else {
                     Button {
                         coordinator.enableHookFromOnboarding(target)
@@ -1399,7 +1355,6 @@ struct NotchView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(Capsule(style: .continuous).fill(Color.white.opacity(0.08)))
-                        .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75))
                 }
             }
 
@@ -1540,8 +1495,6 @@ struct SessionRow: View {
     }
 
     var body: some View {
-        let stateColor = SubghostTheme.color(for: session.state)
-
         // 行全体の移動ボタンと、右側の補助操作を分けて配置する
         HStack(alignment: .top, spacing: 8) {
             Button(action: onJump) {
@@ -1673,13 +1626,6 @@ struct SessionRow: View {
                                       ? Color.white.opacity(0.14)
                                       : (isMuted ? Color.white.opacity(0.06) : Color.clear))
                         )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
-                                .strokeBorder(
-                                    isMuteHovering || isMuted ? Color.white.opacity(0.12) : Color.clear,
-                                    lineWidth: 0.75
-                                )
-                        )
                 }
                 .buttonStyle(.plain)
                 .animation(SubghostTheme.hoverAnimation, value: isMuteHovering)
@@ -1713,13 +1659,6 @@ struct SessionRow: View {
                             RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
                                 .fill(isHideHovering ? Color.white.opacity(0.14) : Color.clear)
                         )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
-                                .strokeBorder(
-                                    isHideHovering ? Color.white.opacity(0.12) : Color.clear,
-                                    lineWidth: 0.75
-                                )
-                        )
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -1736,20 +1675,7 @@ struct SessionRow: View {
             minHeight: NotchLayout.sessionRowEstimatedHeight - NotchLayout.sessionRowSpacing,
             alignment: .topLeading
         )
-        .notchCard(
-            tier: isActive || isHovering ? .elevated : .standard,
-            emphasized: isActive
-        )
-        .overlay(alignment: .topLeading) {
-            if isActive {
-                Rectangle()
-                    .fill(stateColor)
-                    .frame(width: 2, height: 28)
-                    .padding(.top, 15)
-                    .padding(.leading, 4)
-                    .allowsHitTesting(false)
-            }
-        }
+        .notchHighlight(isActive || isHovering)
         .animation(SubghostTheme.hoverAnimation, value: isHovering)
         .onHover { isHovering = $0 }
         // 一覧を開き直すたびに、実際のミュート状態へ表示を合わせる
@@ -1941,10 +1867,6 @@ private struct ActivityRow: View {
                             Capsule(style: .continuous)
                                 .fill(Color.white.opacity(isHovering ? 0.14 : 0.07))
                         )
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(Color.white.opacity(isHovering ? 0.20 : 0.10), lineWidth: 0.75)
-                        )
                 } else {
                     Text("終了済み")
                         .font(.system(size: 10.5, weight: .medium))
@@ -1953,12 +1875,7 @@ private struct ActivityRow: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .notchCard(
-                tier: (!entry.isRead || isHovering) ? .elevated : .standard,
-                cornerRadius: SubghostTheme.radiusCard,
-                accent: !entry.isRead ? tint : nil,
-                emphasized: !entry.isRead
-            )
+            .notchHighlight(!entry.isRead || isHovering)
             .animation(SubghostTheme.hoverAnimation, value: isHovering)
             .onHover { isHovering = $0 }
         }
@@ -2102,8 +2019,6 @@ struct UsageBadge: View {
     var onDarkBackground = true
     /// メニューバー帯では横幅を抑え、残り時間はヘルプと読み上げだけで伝える。
     var showsRemainingTime = true
-    /// 黒いノッチ上で計器のくぼみを描くか。
-    var showsContainer = true
 
     private var labelColor: Color {
         onDarkBackground ? SubghostTheme.textSecondary : .secondary
@@ -2132,16 +2047,7 @@ struct UsageBadge: View {
     }
 
     var body: some View {
-        Group {
-            if onDarkBackground && showsContainer {
-                content
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .notchCard(tier: .recessed, cornerRadius: SubghostTheme.radiusMicro)
-            } else {
-                content
-            }
-        }
+        content
         .help("\(agentLabel) のレート制限の消費率と、リセットまでの残り時間")
         // 「5h 68% 48m」は目で拾う前提の圧縮表記なので、読み上げは言葉に開く。
         .accessibilityElement(children: .ignore)
@@ -2225,7 +2131,7 @@ struct UsagePopover: View {
     let items: [UsageStats]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             Text("AIごとの使用量")
                 .font(.system(size: 12, weight: .semibold))
             ForEach(items, id: \.agentID) { usage in
@@ -2243,15 +2149,6 @@ struct UsagePopover: View {
                         windowDetailRow(label: "7日枠", window: window)
                     }
                 }
-                .padding(10)
-                .background(
-                    RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
-                        .fill(Color.primary.opacity(0.05))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-                )
             }
             Text("最後に使ったAIの使用量をノッチに表示しています")
                 .font(.system(size: 11))
