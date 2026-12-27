@@ -112,3 +112,7 @@ xcodebuild -project Subghost/Subghost.xcodeproj -scheme Subghost \
 ```
 
 配布前の手順は [RELEASING.md](RELEASING.md) にまとめています。
+
+## ライセンス
+
+[MIT License](LICENSE)
