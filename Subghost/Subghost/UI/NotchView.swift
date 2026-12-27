@@ -434,7 +434,7 @@ struct NotchView: View {
         }
 
         var text = "Subghost。\(active.info.profile.displayName) "
-            + "\(active.info.displayName) は\(active.state.accessibilityDescription)"
+            + "\(coordinator.displayedName(for: active.info)) は\(active.state.accessibilityDescription)"
         if sessions.count > 1 { text += "。ほかに\(sessions.count - 1)件を監視中" }
         return text
     }
@@ -449,7 +449,14 @@ struct NotchView: View {
 
             notificationHeader(session)
 
-            if let session,
+            if session != nil, let reason = coordinator.concealReason {
+                Label(reason.message, systemImage: "eye.slash")
+                    .font(.system(size: 12))
+                    .foregroundStyle(SubghostTheme.textMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+            } else if let session,
                session.lastUserPrompt?.isEmpty == false
                    || !session.preview.isEmpty
                    || session.lastReply?.isEmpty == false
@@ -571,7 +578,7 @@ struct NotchView: View {
                     }
                 }
 
-                Text(session?.info.displayName ?? "セッションなし")
+                Text(session.map { coordinator.displayedName(for: $0.info) } ?? "セッションなし")
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
                     .foregroundStyle(SubghostTheme.textPrimary)
                     .lineLimit(1)
@@ -581,6 +588,7 @@ struct NotchView: View {
                    session.state == .thinking,
                    let step = session.currentStep,
                    !step.isEmpty,
+                   coordinator.concealReason == nil,
                    !AppearancePreferences.hidePreviewText {
                     HStack(spacing: 6) {
                         LiveActivityBars(color: SubghostTheme.accent, maxHeight: 8)
@@ -745,6 +753,7 @@ struct NotchView: View {
                         ForEach(visible) { session in
                             SessionRow(
                                 session: session,
+                                concealReason: coordinator.concealReason,
                                 isActive: session.info.id == coordinator.watcher.activeSessionName,
                                 isSleepReserved: coordinator.sleepScheduler.isReservedSession(
                                     tty: session.info.tty, pid: session.info.pid
@@ -1118,6 +1127,7 @@ struct NotchView: View {
                         ForEach(coordinator.activity.entries) { entry in
                             ActivityRow(
                                 entry: entry,
+                                isConcealed: coordinator.concealReason != nil,
                                 hasLiveSession: coordinator.hasLiveSession(for: entry),
                                 onOpen: { coordinator.jump(to: entry) }
                             )
@@ -1492,6 +1502,8 @@ struct NotchView: View {
 
 struct SessionRow: View {
     let session: MonitoredSession
+    /// 本文を一時的に隠している理由。隠していなければ nil
+    let concealReason: ConcealReason?
     /// 一覧で選択中のセッションか
     let isActive: Bool
     /// このセッションの完了でスリープする予約が入っているか
@@ -1522,7 +1534,7 @@ struct SessionRow: View {
 
     /// 先頭に出す見出し。直近の用件は下の本文行へ分け、同じ文言を重複させない。
     private var title: String {
-        session.info.folderName ?? session.info.shortName
+        session.info.locationName
     }
 
     var body: some View {
@@ -1570,7 +1582,9 @@ struct SessionRow: View {
                         }
 
                         // 3行目: 直近のユーザー発言
-                        if let prompt = session.lastUserPrompt, !prompt.isEmpty {
+                        if let concealReason {
+                            excerpt(concealReason.message, symbol: "eye.slash")
+                        } else if let prompt = session.lastUserPrompt, !prompt.isEmpty {
                             excerpt(AppearancePreferences.maskedPreview(prompt), symbol: "arrow.up.right")
                         }
 
@@ -1578,6 +1592,7 @@ struct SessionRow: View {
                         if session.state == .thinking,
                            let step = session.currentStep,
                            !step.isEmpty,
+                           concealReason == nil,
                            !AppearancePreferences.hidePreviewText {
                             HStack(spacing: 6) {
                                 LiveActivityBars(
@@ -1608,7 +1623,7 @@ struct SessionRow: View {
                             }
                         }
 
-                        if isActive && !session.taskList.isEmpty {
+                        if isActive && !session.taskList.isEmpty && concealReason == nil {
                             VStack(alignment: .leading, spacing: 4) {
                                 ForEach(Array(session.taskList.prefix(4))) { task in
                                     HStack(spacing: 6) {
@@ -1633,7 +1648,7 @@ struct SessionRow: View {
                         }
 
                         if let memo = session.memo {
-                            excerpt(memo.summary, symbol: "note.text")
+                            excerpt((concealReason == nil ? memo : .hidden).summary, symbol: "note.text")
                         }
                     }
                 }
@@ -1646,7 +1661,7 @@ struct SessionRow: View {
             .accessibilityHint("このセッションのターミナルのタブへ移動します")
 
             HStack(spacing: 4) {
-                if case .text(let text) = session.memo {
+                if concealReason == nil, case .text(let text) = session.memo {
                     Button {
                         showsMemo.toggle()
                     } label: {
@@ -1663,7 +1678,7 @@ struct SessionRow: View {
                     .animation(SubghostTheme.hoverAnimation, value: isMemoHovering)
                     .onHover { isMemoHovering = $0 }
                     .help("このタブのメモを読む")
-                    .accessibilityLabel("\(session.info.displayName) のメモを読む")
+                    .accessibilityLabel("\(spokenName) のメモを読む")
                     .popover(isPresented: $showsMemo, arrowEdge: .bottom) {
                         TabMemoPopover(text: text, onOpen: onOpenMemo)
                     }
@@ -1691,8 +1706,8 @@ struct SessionRow: View {
                 .help(isMuted ? "このセッションの知らせを再開する" : "このセッションだけ知らせを止める")
                 .accessibilityLabel(
                     isMuted
-                        ? "\(session.info.displayName) の知らせを再開する"
-                        : "\(session.info.displayName) の知らせを止める"
+                        ? "\(spokenName) の知らせを再開する"
+                        : "\(spokenName) の知らせを止める"
                 )
 
                 // 使い終わったセッションを一覧から片付ける。
@@ -1724,7 +1739,7 @@ struct SessionRow: View {
                 .animation(SubghostTheme.hoverAnimation, value: isHideHovering)
                 .onHover { isHideHovering = $0 }
                 .help(onOpenMemo == nil ? "一覧から隠す・スリープ予約" : "メモを開く・一覧から隠す・スリープ予約")
-                .accessibilityLabel("\(session.info.displayName) の操作")
+                .accessibilityLabel("\(spokenName) の操作")
             }
         }
         .padding(.horizontal, 12)
@@ -1753,16 +1768,23 @@ struct SessionRow: View {
         }
     }
 
+    /// 読み上げに使う名前。会話から作られた名前は、本文と一緒に隠す。
+    private var spokenName: String {
+        concealReason == nil ? session.info.displayName : session.info.locationName
+    }
+
     /// 行全体をひとまとまりで読み上げるための文言
     private var rowAccessibilityLabel: String {
         var parts = [
             session.info.profile.displayName,
-            session.info.displayName,
+            spokenName,
             session.state.accessibilityDescription,
         ]
         if isActive { parts.append("選択中") }
         if isSleepReserved { parts.append("完了後にスリープを予約中") }
-        if let prompt = session.lastUserPrompt, !prompt.isEmpty {
+        if let concealReason {
+            parts.append(concealReason.message)
+        } else if let prompt = session.lastUserPrompt, !prompt.isEmpty {
             parts.append("直近の指示 \(prompt)")
         }
         if let reply = secondaryText, !reply.isEmpty { parts.append("応答 \(reply)") }
@@ -1774,6 +1796,7 @@ struct SessionRow: View {
 
     /// 3行目: 直近のAIの返信。状態が読めなくても記録から出す。
     private var secondaryText: String? {
+        guard concealReason == nil else { return nil }
         if let line = session.preview.first(where: { !$0.isEmpty }) {
             return AppearancePreferences.maskedPreview(line)
         }
@@ -1909,6 +1932,8 @@ struct TagBadge: View {
 
 private struct ActivityRow: View {
     let entry: ActivityEntry
+    /// 本文を一時的に隠しているか（保存済みの履歴は変えない）
+    let isConcealed: Bool
     let hasLiveSession: Bool
     let onOpen: () -> Void
 
@@ -1929,7 +1954,7 @@ private struct ActivityRow: View {
                         Label(entry.kind.displayName, systemImage: iconName)
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(tint)
-                        Text(entry.sessionName)
+                        Text(sessionName)
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(SubghostTheme.textMuted)
                         Spacer()
@@ -1938,7 +1963,7 @@ private struct ActivityRow: View {
                             .monospacedDigit()
                             .foregroundStyle(SubghostTheme.textMuted)
                     }
-                    Text(entry.summary.isEmpty ? entry.agentName : entry.summary)
+                    Text(summary.isEmpty ? entry.agentName : summary)
                         .font(.system(size: 11))
                         .foregroundStyle(SubghostTheme.textSecondary)
                         .lineLimit(2)
@@ -1980,9 +2005,14 @@ private struct ActivityRow: View {
                            : "このセッションは終了しているため移動できません")
     }
 
+    /// セッション名は会話から作られることがあるため、本文と一緒に隠す
+    private var sessionName: String { isConcealed ? "" : entry.sessionName }
+
+    private var summary: String { isConcealed ? "（本文は非表示）" : entry.summary }
+
     private var accessibilityLabel: String {
-        var parts = [entry.kind.displayName, entry.agentName, entry.sessionName]
-        if !entry.summary.isEmpty { parts.append(entry.summary) }
+        var parts = [entry.kind.displayName, entry.agentName, sessionName].filter { !$0.isEmpty }
+        if !summary.isEmpty { parts.append(summary) }
         if !entry.isRead { parts.append("未読") }
         if !hasLiveSession { parts.append("終了済み") }
         return parts.joined(separator: "、")

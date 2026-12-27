@@ -62,9 +62,9 @@ nonisolated struct AITaskItem: Identifiable, Codable, Sendable, Equatable {
         activeForm: String? = nil
     ) {
         self.id = id
-        self.title = title
+        self.title = SecretMasker.mask(title)
         self.status = status
-        self.activeForm = activeForm
+        self.activeForm = activeForm.map { SecretMasker.mask($0) }
     }
 }
 
@@ -115,12 +115,12 @@ nonisolated enum TranscriptReader {
             if type == "custom-title",
                let title = record["customTitle"] as? String {
                 let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { return trimmed }
+                if !trimmed.isEmpty { return SecretMasker.mask(trimmed) }
             }
             if type == "ai-title", aiTitle == nil,
                let title = record["aiTitle"] as? String {
                 let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { aiTitle = trimmed }
+                if !trimmed.isEmpty { aiTitle = SecretMasker.mask(trimmed) }
             }
         }
         return aiTitle
@@ -146,7 +146,7 @@ nonisolated enum TranscriptReader {
                   message.role == .assistant
             else { continue }
 
-            return normalize(message.text)
+            return normalize(SecretMasker.mask(message.text))
         }
         return []
     }
@@ -169,7 +169,7 @@ nonisolated enum TranscriptReader {
                   message.role == .user
             else { continue }
 
-            return message.text
+            return SecretMasker.mask(message.text)
         }
         return nil
     }

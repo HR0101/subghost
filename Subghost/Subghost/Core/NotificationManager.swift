@@ -75,7 +75,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         state: AIState,
         preview: [String],
         prompt: String? = nil,
-        tasks: [AITaskItem] = []
+        tasks: [AITaskItem] = [],
+        concealReason: ConcealReason? = nil
     ) {
         guard let event = NotificationEvent.from(state: state),
               event == .completed || event == .error,
@@ -91,7 +92,16 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         default:
             return
         }
-        content.subtitle = session.displayName
+        content.subtitle = concealReason == nil ? session.displayName : session.locationName
+        content.body = concealReason?.message
+            ?? Self.body(preview: preview, prompt: prompt, tasks: tasks)
+        content.sound = Self.notificationSound
+        content.userInfo = NotificationSessionReference(session: session).userInfo
+
+        post(content: content, identifier: notificationIdentifier(prefix: "subghost", session: session))
+    }
+
+    private static func body(preview: [String], prompt: String?, tasks: [AITaskItem]) -> String {
         var bodyParts: [String] = []
         if let prompt, !prompt.isEmpty {
             bodyParts.append("送信内容\n\(AppearancePreferences.maskedPreview(prompt))")
@@ -105,11 +115,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             }
             bodyParts.append("AIタスク\n" + taskLines.joined(separator: "\n"))
         }
-        content.body = bodyParts.joined(separator: "\n\n")
-        content.sound = Self.notificationSound
-        content.userInfo = NotificationSessionReference(session: session).userInfo
-
-        post(content: content, identifier: notificationIdentifier(prefix: "subghost", session: session))
+        return bodyParts.joined(separator: "\n\n")
     }
 
     // MARK: - 共通

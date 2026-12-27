@@ -61,7 +61,7 @@ private struct SubghostMenuBarContent: View {
         if !coordinator.watcher.sessions.isEmpty {
             Divider()
             ForEach(coordinator.watcher.sessions) { session in
-                Button("\(session.info.displayName) — \(session.state.displayName)") {
+                Button("\(coordinator.displayedName(for: session.info)) — \(session.state.displayName)") {
                     coordinator.jump(to: session)
                 }
                 .disabled(session.info.tty.isEmpty)

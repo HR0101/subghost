@@ -155,6 +155,19 @@ final class NotchPanel: NSPanel {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         frameRect
     }
+
+    /// メモのポップオーバーなど、パネルから出したウインドウも同じ扱いにする
+    override func addChildWindow(_ childWin: NSWindow, ordered place: NSWindow.OrderingMode) {
+        super.addChildWindow(childWin, ordered: place)
+        childWin.sharingType = sharingType
+    }
+
+    /// 画面の共有・収録・撮影に、このパネルを映すかどうか
+    func setSharing(_ type: NSWindow.SharingType) {
+        guard sharingType != type else { return }
+        sharingType = type
+        for child in childWindows ?? [] { child.sharingType = type }
+    }
 }
 
 // MARK: - コントローラ
@@ -248,7 +261,10 @@ final class NotchPanelController {
         menuBarTimer?.invalidate()
         let timer = Timer.scheduledTimer(withTimeInterval: Self.menuBarPollInterval, repeats: true) {
             [weak self] _ in
-            MainActor.assumeIsolated { self?.updateVisibility() }
+            MainActor.assumeIsolated {
+                self?.coordinator.refreshPrivacyMode()
+                self?.updateVisibility()
+            }
         }
         // メニュー操作中などでも止まらないようにする
         RunLoop.main.add(timer, forMode: .common)
@@ -258,6 +274,8 @@ final class NotchPanelController {
 
     private func updateVisibility() {
         refreshMetricsIfNeeded()
+        // 検知は始まった後になるため、有効な間は常に映らないようにしておく
+        panel.setSharing(PrivacyModePreferences.concealsDuringScreenSharing ? .none : .readOnly)
 
         let shouldShow = shouldBeVisible()
         guard shouldShow != isVisible else { return }

@@ -634,6 +634,10 @@ private struct AppearanceSettingsView: View {
     private var ghostAnimation = true
     @AppStorage(AppearancePreferences.hidePreviewTextKey)
     private var hidePreview = AppearancePreferences.defaultHidePreviewText
+    @AppStorage(PrivacyModePreferences.screenSharingKey)
+    private var concealsDuringScreenSharing = true
+    @AppStorage(PrivacyModePreferences.cameraKey)
+    private var concealsDuringCamera = true
 
     private var compactHeight: CGFloat {
         AppCoordinator.shared.notchMetrics?.topInset ?? NotchMetrics.fallbackMenuBarHeight
@@ -718,10 +722,29 @@ private struct AppearanceSettingsView: View {
             Section("プライバシー") {
                 Toggle("会話本文とAIタスクを表示しない", isOn: $hidePreview)
                 Text("ノッチのプレビュー・通知・アクティビティ履歴から、送信内容・返答・AIタスクを伏せます。"
-                     + "既定では本文を表示します。有効な間は会話記録とタスク状態も読み取りません。")
+                     + "既定で有効です。有効な間は会話記録とタスク状態も読み取りません。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text("有効にすると、既に保存された履歴の本文も削除します。この操作は元に戻せません。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("APIキーやパスワードなど、形から分かる機密情報は、この設定によらず常に伏せ字にします。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("画面共有とカメラ") {
+                Toggle("画面の共有・収録中は本文を隠す", isOn: $concealsDuringScreenSharing)
+                Text("共有や収録が終わると元に戻ります。有効な間は、スクリーンショットにもノッチの表示が写りません。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if !ScreenCaptureDetector.isAvailable {
+                    Text("このmacOSでは画面の共有を検知できません。共有前に、上の「会話本文とAIタスクを表示しない」をオンにしてください。")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                Toggle("カメラの使用中は本文を隠す", isOn: $concealsDuringCamera)
+                Text("使用中かどうかだけを調べます。映像は取得しません。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -730,6 +753,8 @@ private struct AppearanceSettingsView: View {
         .onChange(of: panelOpacity) { _, _ in preferencesChanged() }
         .onChange(of: cornerRadius) { _, _ in preferencesChanged() }
         .onChange(of: listRows) { _, _ in preferencesChanged() }
+        .onChange(of: concealsDuringScreenSharing) { _, _ in preferencesChanged() }
+        .onChange(of: concealsDuringCamera) { _, _ in preferencesChanged() }
         .onChange(of: hidePreview) { _, hidden in
             if hidden {
                 AppCoordinator.shared.activity.redactSummaries()
