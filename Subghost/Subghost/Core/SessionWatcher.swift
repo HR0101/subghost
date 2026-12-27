@@ -127,6 +127,8 @@ final class MonitoredSession: Identifiable {
     var transcriptPath: String?
     /// CLIが管理している直近のタスクリスト
     var taskList: [AITaskItem] = []
+    /// タブのメモ（QuickMemo連携で許可した場合だけ、一覧を開いたときに読む）
+    var memo: TabMemo?
     /// 解決済みの作業ディレクトリ（表示用）
     var workingDirectory: String?
     /// 現在実行中のステップ（例: "編集 · HookEvent.swift"）
@@ -388,6 +390,7 @@ final class SessionWatcher {
             session.transcriptRevision += 1
             session.taskList = []
             session.currentStep = nil
+            if session.memo != nil { session.memo = .hidden }
             var info = session.info
             info.sessionTitle = nil
             session.replaceInfoPreservingState(info)

@@ -764,7 +764,11 @@ struct NotchView: View {
                 // パネルの高さをPreferenceで測って再設定すると、NSHostingViewの
                 // レイアウトと測定が相互に発火し続けることがある。行高の見積りは
                 // NotchPanel側と共有し、一覧は常に安定したビューポートで描画する。
-                .frame(height: NotchLayout.sessionsListHeight(count: visible.count))
+                .frame(height: NotchLayout.sessionsListHeight(
+                    count: visible.count,
+                    memoCount: visible.count { $0.memo != nil }
+                ))
+                .onChange(of: visible.map(\.id)) { _, _ in coordinator.refreshMemos() }
             }
 
             if coordinator.watcher.sessions.isEmpty {
@@ -1504,6 +1508,8 @@ struct SessionRow: View {
     @State private var isHovering = false
     @State private var isMuteHovering = false
     @State private var isHideHovering = false
+    @State private var isMemoHovering = false
+    @State private var showsMemo = false
     /// このセッションを黙らせているか。
     /// SessionMuteStore は実行中のみの保持で @Observable の変更通知が
     /// このビューまで届かないため、押した結果をここへ写して表示に反映する。
@@ -1625,6 +1631,10 @@ struct SessionRow: View {
                             }
                             .padding(.top, 2)
                         }
+
+                        if let memo = session.memo {
+                            excerpt(memo.summary, symbol: "note.text")
+                        }
                     }
                 }
                 .contentShape(Rectangle())
@@ -1636,6 +1646,29 @@ struct SessionRow: View {
             .accessibilityHint("このセッションのターミナルのタブへ移動します")
 
             HStack(spacing: 4) {
+                if case .text(let text) = session.memo {
+                    Button {
+                        showsMemo.toggle()
+                    } label: {
+                        Image(systemName: "note.text")
+                            .font(.system(size: 11.5, weight: .regular))
+                            .foregroundStyle(isMemoHovering ? SubghostTheme.textPrimary : SubghostTheme.textMuted)
+                            .frame(width: 26, height: 26)
+                            .background(
+                                RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
+                                    .fill(isMemoHovering ? Color.white.opacity(0.14) : Color.clear)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .animation(SubghostTheme.hoverAnimation, value: isMemoHovering)
+                    .onHover { isMemoHovering = $0 }
+                    .help("このタブのメモを読む")
+                    .accessibilityLabel("\(session.info.displayName) のメモを読む")
+                    .popover(isPresented: $showsMemo, arrowEdge: .bottom) {
+                        TabMemoPopover(text: text, onOpen: onOpenMemo)
+                    }
+                }
+
                 // このセッションだけを黙らせる。設定を開かずに、うるさい1本を素早く止められる。
                 Button {
                     AppCoordinator.shared.sessionMutes.toggle(session.info)
@@ -1734,6 +1767,7 @@ struct SessionRow: View {
         }
         if let reply = secondaryText, !reply.isEmpty { parts.append("応答 \(reply)") }
         if let taskSummary, !taskSummary.isEmpty { parts.append(taskSummary) }
+        if session.memo != nil { parts.append("メモあり") }
         parts.append("最終更新 \(elapsedText)")
         return parts.joined(separator: "、")
     }
@@ -1767,6 +1801,37 @@ struct SessionRow: View {
 }
 
 /// CLI やセッションの状態を示す小さなラベル。
+/// タブのメモの内容。読むだけで、編集はQuickMemoで行う。
+private struct TabMemoPopover: View {
+    let text: String
+    let onOpen: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("タブのメモ")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                if let onOpen {
+                    Button("QuickMemoで開く", action: onOpen)
+                        .controlSize(.small)
+                }
+            }
+            ScrollView(.vertical) {
+                Text(text)
+                    .font(.system(size: 12))
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 240)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(width: 340)
+    }
+}
+
 struct TagBadge: View {
     enum Style {
         case neutral

@@ -3,18 +3,43 @@
 //  Subghost
 //
 //  セッションが動いているタブのメモを、別アプリのQuickMemoで開く（詳細設計書 10）。
+//  利用者が許可した場合だけ、一覧に出すためにメモの内容を読む。
 //
-//  `quick-memo` を引数なしで起動するだけで、会話本文やメモの内容は受け渡さない。
+//  会話本文は渡さず、読んだメモは保存しない。
 //  QuickMemoにはターミナルへの送信機能もあるが、ここからは呼び出さない。
 //
 
-import Foundation
+import AppKit
 
 nonisolated enum QuickMemoPreferences {
     static let enabledKey = "quickMemoEnabled"
+    static let showsContentKey = "quickMemoShowsContent"
 
     static var isEnabled: Bool {
         NotchPreferences.bool(forKey: enabledKey, default: false)
+    }
+
+    /// 一覧にメモの内容を出すか。メモを開く機能とは別に許可を得る。
+    static var showsContent: Bool {
+        isEnabled && NotchPreferences.bool(forKey: showsContentKey, default: false)
+    }
+}
+
+/// 一覧に出すタブのメモ。履歴や状態ダンプには含めない。
+nonisolated enum TabMemo: Equatable, Sendable {
+    /// 本文を伏せる設定のため、メモがあることだけを示す
+    case hidden
+    case text(String)
+
+    /// 一覧の行に出す1行
+    var summary: String {
+        switch self {
+        case .hidden: return "メモあり"
+        case .text(let text):
+            return text.split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .first { !$0.isEmpty } ?? ""
+        }
     }
 }
 
@@ -46,6 +71,10 @@ nonisolated enum QuickMemoLauncher {
         let environment: [String: String]
         let workingDirectory: String
     }
+
+    static let bundleID = "io.github.hr0101.quickmemo"
+    /// 一覧に出すメモの上限。長いメモの全文はQuickMemoで読む。
+    static let maximumMemoLength = 4_000
 
     /// これより前の版は、指定したタブではなく前面のタブのメモを開く。
     static let minimumVersion = "0.4.0"
@@ -133,30 +162,74 @@ nonisolated enum QuickMemoLauncher {
 
     /// セッションのタブのメモを開く。
     static func open(_ info: SessionInfo) async throws {
-        guard let expected = terminal(for: info), let request = request(for: info) else {
-            throw LaunchError.tabNotVerified
-        }
+        guard let request = request(for: info) else { throw LaunchError.tabNotVerified }
         let terminals = await TerminalActivator.runningTerminals()
 
         try await Task.detached(priority: .userInitiated) {
             guard let executable = executablePath() else { throw LaunchError.notInstalled }
+            guard isTabVerified(info, terminals: terminals) else { throw LaunchError.tabNotVerified }
+            guard isSupported(executable, request: request) else { throw LaunchError.unsupportedVersion }
 
-            // quick-memoは、見つからないTTYを渡されると前面のタブのメモを開く。
-            // 終了後に再利用されたTTYや、tmuxの中のTTYを渡さないよう、直前に確かめる。
-            guard !hasControllingTerminal(),
-                  ProcessTree.pids(onTTY: info.tty).contains(info.pid),
-                  ProcessTree.host(ofTTY: info.tty, in: terminals) == expected
-            else { throw LaunchError.tabNotVerified }
-
-            let version = try run(executable, arguments: ["--version"], request: request)
-            guard version.status == 0, isSupportedVersion(version.output) else {
-                throw LaunchError.unsupportedVersion
-            }
             let result = try run(executable, arguments: [], request: request)
             guard result.status == 0 else {
                 throw LaunchError.failed(result.output.trimmingCharacters(in: .whitespacesAndNewlines))
             }
         }.value
+    }
+
+    /// セッションが今もそのタブで動いているか。
+    ///
+    /// quick-memoは、見つからないTTYを渡されると前面のタブのメモを対象にする。
+    /// 終了後に再利用されたTTYや、tmuxの中のTTYを渡さないよう、実行の直前に確かめる。
+    private static func isTabVerified(_ info: SessionInfo, terminals: [Int32: TerminalApp]) -> Bool {
+        guard let expected = terminal(for: info) else { return false }
+        return !hasControllingTerminal()
+            && ProcessTree.pids(onTTY: info.tty).contains(info.pid)
+            && ProcessTree.host(ofTTY: info.tty, in: terminals) == expected
+    }
+
+    private static func isSupported(_ executable: String, request: Request) -> Bool {
+        guard let version = try? run(executable, arguments: ["--version"], request: request) else { return false }
+        return version.status == 0 && isSupportedVersion(version.output)
+    }
+
+    // MARK: - 読み取り
+
+    /// セッションのタブのメモを読む。メモが無い場合と、確かめられない場合は nil。
+    static func readMemo(for info: SessionInfo) async -> String? {
+        guard let request = request(for: info) else { return nil }
+        let terminals = await TerminalActivator.runningTerminals()
+
+        return await Task.detached(priority: .userInitiated) {
+            guard isRunning, let executable = executablePath(),
+                  isTabVerified(info, terminals: terminals),
+                  isSupported(executable, request: request)
+            else { return nil }
+            return readMemo(executable: executable, request: request)
+        }.value
+    }
+
+    /// `--print` は、そのタブで開いているページの本文だけを標準出力へ書き、メモは変更しない。
+    static func readMemo(executable: String, request: Request) -> String? {
+        // 作業フォルダはメモを開くときの名前にだけ使われるため、読むときは伝えない。
+        let request = Request(
+            environment: request.environment,
+            workingDirectory: request.environment["HOME"] ?? "/"
+        )
+        // エラーの文言をメモと取り違えないよう、標準エラー出力は混ぜない。
+        guard let result = try? run(
+            executable, arguments: ["--print"], request: request, includesStandardError: false
+        ), result.status == 0 else { return nil }
+
+        let text = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.count > maximumMemoLength else { return text.isEmpty ? nil : text }
+        return text.prefix(maximumMemoLength) + "…"
+    }
+
+    /// 起動していないときに `--print` を実行すると、保存済みのメモを読むためにQuickMemoが起動する。
+    /// 一覧を開いただけで別のアプリを起動しないよう、先に確かめる。
+    private static var isRunning: Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
     }
 
     /// 自分が端末から起動されているか。
@@ -172,7 +245,8 @@ nonisolated enum QuickMemoLauncher {
     private static func run(
         _ executable: String,
         arguments: [String],
-        request: Request
+        request: Request,
+        includesStandardError: Bool = true
     ) throws -> (status: Int32, output: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -183,7 +257,7 @@ nonisolated enum QuickMemoLauncher {
         let pipe = Pipe()
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
-        process.standardError = pipe
+        process.standardError = includesStandardError ? pipe : FileHandle.nullDevice
 
         try process.run()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()

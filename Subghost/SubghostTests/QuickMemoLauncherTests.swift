@@ -3,7 +3,7 @@
 //  SubghostTests
 //
 //  QuickMemo連携で、別のタブのメモを開かないことと、余分な情報を渡さないことのテスト。
-//  実際の `quick-memo` は起動しない。
+//  実際の `quick-memo` は起動せず、必要な場合は一時フォルダの代役を使う。
 //
 
 import Foundation
@@ -91,5 +91,64 @@ struct QuickMemoLauncherTests {
     @Test("設定の書き出しに含める")
     func settingIsPortable() {
         #expect(SettingsStore.isPortableKey(QuickMemoPreferences.enabledKey))
+        #expect(SettingsStore.isPortableKey(QuickMemoPreferences.showsContentKey))
+    }
+
+    // MARK: - メモの読み取り
+
+    /// 代役の `quick-memo` でメモを読む
+    private func readMemo(script: String) throws -> String? {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SubghostTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let executable = directory.appendingPathComponent("quick-memo")
+        try "#!/bin/sh\n\(script)\n".write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+
+        let request = try #require(QuickMemoLauncher.request(
+            for: makeInfo(cwd: "/usr", host: .terminal), home: "/private/tmp"))
+        #expect(request.workingDirectory == "/usr")
+        return QuickMemoLauncher.readMemo(executable: executable.path, request: request)
+    }
+
+    @Test("読むときは表示の指定だけを渡し、作業フォルダは伝えない")
+    func readingPassesOnlyPrint() throws {
+        let output = try readMemo(script: #"echo "$#|$*|$TTY|$TERM_PROGRAM|$(pwd -P)""#)
+        #expect(output == "1|--print|/dev/ttys004|Apple_Terminal|/private/tmp")
+    }
+
+    @Test("エラーの文言や、失敗したときの出力をメモとして扱わない")
+    func failureIsNotMemo() throws {
+        #expect(try readMemo(script: "echo メモ; echo 警告 >&2") == "メモ")
+        #expect(try readMemo(script: "echo エラー >&2") == nil)
+        #expect(try readMemo(script: "echo 途中まで; exit 1") == nil)
+    }
+
+    @Test("空白だけのメモは、無いものとして扱う")
+    func blankMemoIsIgnored() throws {
+        #expect(try readMemo(script: "") == nil)
+        #expect(try readMemo(script: #"printf ' \n\n '"#) == nil)
+    }
+
+    @Test("長いメモは上限で切る")
+    func longMemoIsTruncated() throws {
+        let limit = QuickMemoLauncher.maximumMemoLength
+        let memo = try readMemo(script: "printf '%0\(limit + 500)d' 0")
+        #expect(memo == String(repeating: "0", count: limit) + "…")
+    }
+
+    @Test("一覧には空でない最初の行を出し、伏せる設定では有無だけを示す")
+    func summary() {
+        #expect(TabMemo.text("\n  \n  明日やること\n- 確認").summary == "明日やること")
+        #expect(TabMemo.hidden.summary == "メモあり")
+    }
+
+    @Test("メモの行のぶんだけ一覧を高くし、上限は超えない")
+    func memoLinesExtendList() {
+        #expect(NotchLayout.sessionsListHeight(count: 1, memoCount: 1)
+            == NotchLayout.sessionRowEstimatedHeight + NotchLayout.sessionMemoLineHeight)
+        #expect(NotchLayout.sessionsListHeight(count: 100, memoCount: 100) == NotchLayout.sessionsListMaxHeight)
     }
 }

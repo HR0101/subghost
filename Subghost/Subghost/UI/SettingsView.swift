@@ -308,6 +308,7 @@ private struct GeneralSettingsView: View {
     @AppStorage(NotchPreferences.inactiveSessionThresholdKey)
     private var inactiveSessionThreshold = 1_800.0
     @AppStorage(QuickMemoPreferences.enabledKey) private var quickMemoEnabled = false
+    @AppStorage(QuickMemoPreferences.showsContentKey) private var quickMemoShowsContent = false
     @State private var isQuickMemoInstalled = false
     @State private var launchAtLogin = false
     @State private var isChangingLoginItem = false
@@ -464,6 +465,8 @@ private struct GeneralSettingsView: View {
             }
             Section("QuickMemo連携") {
                 Toggle("セッションのメニューに「メモを開く」を表示", isOn: $quickMemoEnabled)
+                Toggle("一覧にメモの内容を表示", isOn: $quickMemoShowsContent)
+                    .disabled(!quickMemoEnabled)
                 if quickMemoEnabled && !isQuickMemoInstalled {
                     Text("quick-memoコマンドが見つからないため、メニューには表示されません。")
                         .font(.caption)
@@ -472,7 +475,10 @@ private struct GeneralSettingsView: View {
                 Text("別アプリのQuickMemo（\(QuickMemoLauncher.minimumVersion)以降）で、そのタブのメモを開きます。Ghosttyとターミナル.appのセッションで使えます。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("渡すのは端末の番号と種類だけです。ターミナル.appでは、メモの名前に使う作業フォルダも伝えます。会話の内容は渡さず、メモの内容も読み取りません。")
+                Text("渡すのは端末の番号と種類だけです。ターミナル.appでは、メモの名前に使う作業フォルダも伝えます。会話の内容は渡しません。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("メモの内容は、表示をオンにした場合だけ、一覧を開いたときに読みます。保存はしません。QuickMemoが起動している間だけ表示します。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -490,6 +496,8 @@ private struct GeneralSettingsView: View {
             normalizePollInterval()
         }
         .onChange(of: pollInterval) { _, _ in normalizePollInterval() }
+        .onChange(of: quickMemoEnabled) { _, _ in AppCoordinator.shared.refreshMemos() }
+        .onChange(of: quickMemoShowsContent) { _, _ in AppCoordinator.shared.refreshMemos() }
         .onChange(of: hoverExpansionEnabled) { _, _ in preferencesChanged() }
         .onChange(of: hoverDelay) { _, _ in preferencesChanged() }
         .onChange(of: expansionAnimationDuration) { _, _ in preferencesChanged() }
