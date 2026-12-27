@@ -875,9 +875,7 @@ private struct NotchAppearancePreviewCard: View {
                                 .lineLimit(1)
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .notchCard(tier: .recessed, cornerRadius: innerRadius)
 
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.up.right")
@@ -891,11 +889,7 @@ private struct NotchAppearancePreviewCard: View {
                         }
                         .padding(.horizontal, 8)
                         .frame(height: 26)
-                        .notchKeyFace(
-                            cornerRadius: innerRadius,
-                            tint: stateColor.opacity(0.07),
-                            rim: SubghostTheme.hairlineStrong
-                        )
+                        .notchButtonFace(cornerRadius: innerRadius, tint: stateColor.opacity(0.07))
                     }
                     .padding(.horizontal, 12)
                     .padding(.top, 10)
@@ -2071,7 +2065,7 @@ private struct InformationSettingsView: View {
                 .padding(14)
                 .background(heroShape.fill(SubghostTheme.bezel))
                 .overlay(
-                    heroShape.strokeBorder(SubghostTheme.cardBorder(emphasized: true), lineWidth: 1)
+                    heroShape.strokeBorder(SubghostTheme.hairlineStrong, lineWidth: 1)
                 )
                 .padding(.vertical, 4)
             }

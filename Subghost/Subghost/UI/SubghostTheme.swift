@@ -9,14 +9,6 @@
 import ConfettiSwiftUI
 import SwiftUI
 
-// MARK: - カード階層
-
-enum NotchCardTier {
-    case recessed
-    case standard
-    case elevated
-}
-
 // MARK: - 視覚トークン
 
 enum SubghostTheme {
@@ -28,7 +20,6 @@ enum SubghostTheme {
     static let surface = Color(red: 0.068, green: 0.073, blue: 0.084)
     static let surfaceRaised = Color(red: 0.094, green: 0.102, blue: 0.122)
     static let surfacePressed = Color(red: 0.128, green: 0.141, blue: 0.168)
-    static let hairline = Color.white.opacity(0.08)
     static let hairlineStrong = Color.white.opacity(0.14)
 
     // MARK: テキスト階層（3ロール）
@@ -43,21 +34,6 @@ enum SubghostTheme {
     nonisolated static let positive = Color(red: 0.298, green: 0.765, blue: 0.541)
     static let warning = Color(red: 0.898, green: 0.663, blue: 0.235)
     static let negative = Color(red: 0.925, green: 0.357, blue: 0.376)
-
-    static func cardFill(tier: NotchCardTier) -> Color {
-        switch tier {
-        case .recessed: return surfaceInset
-        case .standard: return surface
-        case .elevated: return surfaceRaised
-        }
-    }
-
-    static func cardBorder(accent: Color? = nil, emphasized: Bool = false) -> Color {
-        if let accent {
-            return accent.opacity(emphasized ? 0.34 : 0.20)
-        }
-        return emphasized ? hairlineStrong : hairline
-    }
 
     static func color(for state: AIState) -> Color {
         switch state {
@@ -100,62 +76,18 @@ enum SubghostTheme {
     static let pressAnimation: Animation = .timingCurve(0.22, 1, 0.36, 1, duration: 0.10)
 }
 
-// MARK: - ノッチカード
-
-private struct NotchCardModifier: ViewModifier {
-    let tier: NotchCardTier
-    let cornerRadius: CGFloat
-    let accent: Color?
-    let emphasized: Bool
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        content
-            .background(shape.fill(SubghostTheme.cardFill(tier: tier)))
-            .overlay {
-                shape.strokeBorder(
-                    LinearGradient(
-                        stops: edgeStops,
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1
-                )
-                .allowsHitTesting(false)
-            }
-    }
-
-    private var edgeStops: [Gradient.Stop] {
-        if tier == .recessed {
-            return [
-                .init(color: .black.opacity(0.72), location: 0),
-                .init(color: .white.opacity(0.035), location: 0.55),
-                .init(color: SubghostTheme.hairline, location: 1),
-            ]
-        }
-        return [
-            .init(color: SubghostTheme.cardBorder(accent: accent, emphasized: emphasized || tier == .elevated), location: 0),
-            .init(color: SubghostTheme.hairline, location: 0.40),
-            .init(color: .white.opacity(0.035), location: 1),
-        ]
-    }
-}
+// MARK: - 項目の強調
 
 extension View {
-    func notchCard(
-        tier: NotchCardTier = .standard,
-        cornerRadius: CGFloat = SubghostTheme.radiusCard,
-        accent: Color? = nil,
-        emphasized: Bool = false
-    ) -> some View {
-        modifier(
-            NotchCardModifier(
-                tier: tier,
-                cornerRadius: cornerRadius,
-                accent: accent,
-                emphasized: emphasized
-            )
-        )
+    /// 選択中・未読・ホバー中の項目だけを、枠線のない薄い面で示す。
+    /// それ以外の項目は面も線も持たず、余白だけで区切る。
+    func notchHighlight(_ isHighlighted: Bool) -> some View {
+        background {
+            if isHighlighted {
+                RoundedRectangle(cornerRadius: SubghostTheme.radiusCard, style: .continuous)
+                    .fill(SubghostTheme.surfaceRaised)
+            }
+        }
     }
 }
 
@@ -192,18 +124,10 @@ struct GhostStageView: View {
                     .clipShape(tile)
             }
             .overlay {
-                tile.strokeBorder(color.opacity(0.24), lineWidth: 1)
                 if isLarge {
                     PixelFrame()
                         .stroke(color.opacity(0.66), lineWidth: 1)
                         .padding(5)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if state == .completed {
-                    Rectangle()
-                        .fill(SubghostTheme.positive.opacity(0.84))
-                        .frame(width: 12, height: 1)
                 }
             }
             .overlay {
@@ -446,7 +370,6 @@ private struct NotchPrimaryButtonBody: View {
     let cornerRadius: CGFloat
     @State private var isHovering = false
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var foregroundColor: Color {
         switch emphasis {
@@ -465,21 +388,10 @@ private struct NotchPrimaryButtonBody: View {
         }
     }
 
-    private var borderColor: Color {
-        switch emphasis {
-        case .accent(let color):
-            return color.opacity(isHovering ? 0.55 : 0.36)
-        case .tinted:
-            return SubghostTheme.hairlineStrong
-        }
-    }
-
     var body: some View {
-        let isDepressed = configuration.isPressed && !reduceMotion
-
         configuration.label
             .foregroundStyle(foregroundColor)
-            .notchKeyFace(cornerRadius: cornerRadius, tint: fillColor, rim: borderColor, pressed: isDepressed)
+            .notchButtonFace(cornerRadius: cornerRadius, tint: fillColor)
             .opacity(isEnabled ? 1 : 0.54)
             .animation(SubghostTheme.hoverAnimation, value: isHovering)
             .animation(SubghostTheme.pressAnimation, value: configuration.isPressed)
@@ -488,30 +400,12 @@ private struct NotchPrimaryButtonBody: View {
 }
 
 extension View {
-    /// キーの天面にだけ上から光を当て、下に側面を2pt見せる。
-    func notchKeyFace(cornerRadius: CGFloat, tint: Color, rim: Color, pressed: Bool = false) -> some View {
+    /// 枠線を持たない、面だけのボタン。
+    func notchButtonFace(cornerRadius: CGFloat, tint: Color) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         return background {
             shape.fill(SubghostTheme.surfaceRaised)
             shape.fill(tint)
-            shape.fill(LinearGradient(
-                colors: [.white.opacity(0.09), .clear, .black.opacity(0.20)],
-                startPoint: .top,
-                endPoint: .bottom
-            ))
-        }
-        .overlay {
-            shape.strokeBorder(
-                LinearGradient(colors: [rim, SubghostTheme.hairline], startPoint: .top, endPoint: .bottom),
-                lineWidth: 1
-            )
-            .allowsHitTesting(false)
-        }
-        .offset(y: pressed ? 1 : 0)
-        .background {
-            shape.fill(SubghostTheme.surfaceInset)
-                .overlay(shape.strokeBorder(SubghostTheme.hairline, lineWidth: 1))
-                .offset(y: 2)
         }
     }
 }
@@ -519,21 +413,29 @@ extension View {
 /// ノッチの補助ボタン。
 struct NotchSecondaryButtonStyle: ButtonStyle {
     var cornerRadius: CGFloat = SubghostTheme.radiusControl
+    /// `notchHighlight` の面の上に置く場合は true。同じ色の面に埋もれないよう一段明るくする。
+    var isOnHighlight = false
 
     func makeBody(configuration: Configuration) -> some View {
-        NotchSecondaryButtonBody(configuration: configuration, cornerRadius: cornerRadius)
+        NotchSecondaryButtonBody(
+            configuration: configuration,
+            cornerRadius: cornerRadius,
+            isOnHighlight: isOnHighlight
+        )
     }
 }
 
 private struct NotchSecondaryButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let cornerRadius: CGFloat
+    let isOnHighlight: Bool
     @State private var isHovering = false
     @Environment(\.isEnabled) private var isEnabled
 
     private var fillColor: Color {
-        if configuration.isPressed { return SubghostTheme.surfacePressed }
-        return isHovering ? SubghostTheme.surfaceRaised : SubghostTheme.surface
+        let isEmphasized = configuration.isPressed || isHovering
+        if isOnHighlight { return .white.opacity(isEmphasized ? 0.16 : 0.10) }
+        return isEmphasized ? SubghostTheme.surfacePressed : SubghostTheme.surfaceRaised
     }
 
     var body: some View {
@@ -542,7 +444,6 @@ private struct NotchSecondaryButtonBody: View {
         configuration.label
             .foregroundStyle(SubghostTheme.textPrimary)
             .background(shape.fill(fillColor))
-            .overlay(shape.strokeBorder(isHovering ? SubghostTheme.hairlineStrong : SubghostTheme.hairline, lineWidth: 1))
             .opacity(isEnabled ? 1 : 0.54)
             .animation(SubghostTheme.hoverAnimation, value: isHovering)
             .animation(SubghostTheme.pressAnimation, value: configuration.isPressed)
@@ -563,12 +464,6 @@ struct NotchToolbarRail<Content: View>: View {
         .padding(.horizontal, 3)
         .padding(.vertical, 2)
         .background(shape.fill(Color.white.opacity(0.055)))
-        .overlay(
-            shape.strokeBorder(
-                SubghostTheme.hairline,
-                lineWidth: 0.75
-            )
-        )
     }
 }
 
@@ -596,11 +491,6 @@ private struct NotchToolbarButtonBody: View {
         return isHovering ? Color.white.opacity(0.13) : Color.clear
     }
 
-    private var borderColor: Color {
-        if configuration.isPressed || isHovering { return Color.white.opacity(0.14) }
-        return Color.clear
-    }
-
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: SubghostTheme.radiusControl, style: .continuous)
 
@@ -609,7 +499,6 @@ private struct NotchToolbarButtonBody: View {
             .frame(minWidth: 26, minHeight: 22)
             .padding(.horizontal, 1)
             .background(shape.fill(fillColor))
-            .overlay(shape.strokeBorder(borderColor, lineWidth: 0.75))
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .animation(SubghostTheme.hoverAnimation, value: isHovering)
             .animation(SubghostTheme.pressAnimation, value: configuration.isPressed)

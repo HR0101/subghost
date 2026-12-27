@@ -1413,6 +1413,22 @@ struct TranscriptReaderTests {
         #expect(TranscriptReader.latestAssistantText(inJSONLines: text) == ["イベント形式の返答"])
     }
 
+    @Test func 幅が足りないときは使用率の高い枠を残す() {
+        func stats(_ fiveHour: Double?, _ sevenDay: Double?) -> UsageStats {
+            UsageStats(
+                agentID: "claude",
+                fiveHour: fiveHour.map { UsageWindow(usedPercent: $0, resetsAt: nil) },
+                sevenDay: sevenDay.map { UsageWindow(usedPercent: $0, resetsAt: nil) },
+                contextUsedPercent: nil,
+                updatedAt: Date(timeIntervalSince1970: 0)
+            )
+        }
+        #expect(stats(74, 38).keepingHighestWindow == stats(74, nil))
+        #expect(stats(12, 93).keepingHighestWindow == stats(nil, 93))
+        #expect(stats(50, 50).keepingHighestWindow == stats(50, nil))
+        #expect(stats(nil, 40).keepingHighestWindow == stats(nil, 40))
+    }
+
     @Test func ClaudeのTodoWriteからAIタスクを読む() {
         let text = """
         {"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"記録形式を確認","activeForm":"記録形式を確認中","status":"completed"},{"content":"表示を実装","activeForm":"表示を実装中","status":"in_progress"}]}}]}}
