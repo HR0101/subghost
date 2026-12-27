@@ -50,6 +50,7 @@ final class AppCoordinator {
     let sleepScheduler = SleepScheduler()
     @ObservationIgnored private var panelController: NotchPanelController?
     @ObservationIgnored private var collapseTask: Task<Void, Never>?
+    @ObservationIgnored private var memoRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var hoverTask: Task<Void, Never>?
     @ObservationIgnored private var notificationPresentationTask: Task<Void, Never>?
     private(set) var mode: NotchMode = .compact
@@ -406,6 +407,7 @@ final class AppCoordinator {
         sessionMutes.prune(livingSessions: watcher.sessions.map(\.info))
         setMode(.sessions)
         panelController?.resignInput()
+        refreshMemos()
     }
 
     func showActivity() {
@@ -438,6 +440,32 @@ final class AppCoordinator {
         watcher.acknowledge(session)
         collapse()
         Task { await TerminalActivator.jump(to: session.info) }
+    }
+
+    /// 一覧に出すメモを読み直す。
+    ///
+    /// 1件ごとに `quick-memo` を起動するため、定期的には読まず、一覧を開いたときと
+    /// 一覧の顔ぶれが変わったときだけ、1件ずつ順に読む。
+    func refreshMemos() {
+        memoRefreshTask?.cancel()
+        guard QuickMemoPreferences.showsContent else {
+            for session in watcher.sessions where session.memo != nil { session.memo = nil }
+            return
+        }
+        guard mode == .sessions else { return }
+
+        memoRefreshTask = Task { [weak self] in
+            for session in self?.watcher.visibleSessions ?? [] {
+                let info = session.info
+                let text = await QuickMemoLauncher.readMemo(for: info)
+                // 読んでいる間に、設定やセッションのタブが変わることがある。
+                guard !Task.isCancelled, QuickMemoPreferences.showsContent else { return }
+                guard session.info.tty == info.tty, session.info.pid == info.pid else { continue }
+
+                let memo = text.map { AppearancePreferences.hidePreviewText ? TabMemo.hidden : .text($0) }
+                if session.memo != memo { session.memo = memo }
+            }
+        }
     }
 
     /// セッションのタブのメモをQuickMemoで開く
@@ -627,6 +655,7 @@ final class AppCoordinator {
     private func setMode(_ newMode: NotchMode) {
         guard mode != newMode else { return }
         mode = newMode
+        if newMode != .sessions { memoRefreshTask?.cancel() }
         panelController?.modeChanged()
     }
 

@@ -317,7 +317,9 @@ final class NotchPanelController {
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]
         ) { [weak self] event in
-            if let self, event.windowNumber != self.panel.windowNumber {
+            // パネルから出したポップオーバーの中は、外側として扱わない
+            if let self, event.windowNumber != self.panel.windowNumber,
+               event.window?.parent !== self.panel {
                 self.closeForOutsideClickIfNeeded()
             }
             return event
@@ -446,7 +448,10 @@ final class NotchPanelController {
             // パネルの再レイアウトと測定が連鎖して常駐CPUを消費することがある。
             // 一覧のビューポートと同じ安定した行高見積りを使う。
             let visibleSessions = coordinator.watcher.visibleSessions
-            let listHeight = NotchLayout.sessionsListHeight(count: visibleSessions.count)
+            let listHeight = NotchLayout.sessionsListHeight(
+                count: visibleSessions.count,
+                memoCount: visibleSessions.count { $0.memo != nil }
+            )
             let hasSleepBanner = coordinator.sleepScheduler.countdown != nil
                 || coordinator.sleepScheduler.isReserved
             let hasHiddenSessionsNotice = coordinator.watcher.revealsHiddenSessions
@@ -590,6 +595,8 @@ enum NotchLayout {
     /// 本文と返信を持つ通常のセッション行の高さ。パネルとSwiftUIで共有する。
     static let sessionRowEstimatedHeight: CGFloat = 92
     static let sessionRowSpacing: CGFloat = 6
+    /// メモの1行と、その上の間隔
+    static let sessionMemoLineHeight: CGFloat = 18
     /// メニューバー帯と一覧の間隔・下余白。メニューバー自体の高さはtopInsetに含まれる。
     static let sessionsContentPaddingHeight: CGFloat = 16
     static let emptySessionsCardHeight: CGFloat = 136
@@ -598,8 +605,10 @@ enum NotchLayout {
         CGFloat(AppearancePreferences.sessionListMaxRows) * sessionRowEstimatedHeight
     }
 
-    static func sessionsListHeight(count: Int) -> CGFloat {
-        min(CGFloat(max(count, 0)) * sessionRowEstimatedHeight, sessionsListMaxHeight)
+    static func sessionsListHeight(count: Int, memoCount: Int = 0) -> CGFloat {
+        let height = CGFloat(max(count, 0)) * sessionRowEstimatedHeight
+            + CGFloat(max(memoCount, 0)) * sessionMemoLineHeight
+        return min(height, sessionsListMaxHeight)
     }
 
     /// 実測値を利用する場合の純粋な高さ計算。設定した最大表示行ぶんの高さを

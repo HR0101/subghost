@@ -17,7 +17,7 @@ SubghostはSwiftUI製のmacOSメニューバー／ノッチ常駐アプリです
 - `Core/SessionWatcher.swift`: プロセス照合、フック状態、診断情報
 - `Core/SessionRules.swift`: 状態遷移とセッション照合の純粋ロジック
 - `Core/TranscriptReader.swift`: 本文表示を明示的に有効にした場合だけ記録末尾を読む
-- `Core/QuickMemoLauncher.swift`: タブのメモを別アプリのQuickMemoで開く（既定は無効）
+- `Core/QuickMemoLauncher.swift`: タブのメモを別アプリのQuickMemoで開き、許可した場合だけ一覧用に読む（どちらも既定は無効）
 - `UI/AppCoordinator.swift`: 監視イベントを通知、履歴、サウンド、スリープへ伝播
 - `UI/NotchView.swift`: ノッチUI
 - `SubghostApp.swift`: アプリ入口とメニューバーの復旧導線
@@ -69,3 +69,4 @@ UI、通知、フォーカス、ノッチ操作を変えた場合は署名可能
 - メニューバーから一覧、設定、終了へ到達できる
 - 既存フックとフック設定の移行を壊さない
 - QuickMemoへ会話の内容を渡さず、ターミナルへの送信機能を呼び出さない
+- 読んだメモを履歴、ログ、状態ダンプへ残さない
