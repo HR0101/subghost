@@ -178,10 +178,13 @@ nonisolated struct SessionInfo: Sendable, Identifiable, Hashable {
         return name.isEmpty ? nil : name
     }
 
+    /// 会話の内容を含まない名前。セッション名は会話から作られることがあるため使わない。
+    var locationName: String { folderName ?? shortName }
+
     /// ノッチやメニューに出す表示名。セッション名（/rename等）→フォルダ名→ttyの順。
     var displayName: String {
         if let sessionTitle, !sessionTitle.isEmpty { return sessionTitle }
-        return folderName ?? shortName
+        return locationName
     }
 
     init(agent: DiscoveredAgent) {

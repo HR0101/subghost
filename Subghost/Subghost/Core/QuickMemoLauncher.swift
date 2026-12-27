@@ -221,7 +221,7 @@ nonisolated enum QuickMemoLauncher {
             executable, arguments: ["--print"], request: request, includesStandardError: false
         ), result.status == 0 else { return nil }
 
-        let text = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = SecretMasker.mask(result.output.trimmingCharacters(in: .whitespacesAndNewlines))
         guard text.count > maximumMemoLength else { return text.isEmpty ? nil : text }
         return text.prefix(maximumMemoLength) + "…"
     }

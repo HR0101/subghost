@@ -17,6 +17,8 @@ SubghostはSwiftUI製のmacOSメニューバー／ノッチ常駐アプリです
 - `Core/SessionWatcher.swift`: プロセス照合、フック状態、診断情報
 - `Core/SessionRules.swift`: 状態遷移とセッション照合の純粋ロジック
 - `Core/TranscriptReader.swift`: 本文表示を明示的に有効にした場合だけ記録末尾を読む
+- `Core/SecretMasker.swift`: 本文からAPIキーなどの機密情報を取り除く純粋ロジック
+- `Core/PrivacyMode.swift`: 画面共有・カメラ使用の検知と、本文を一時的に隠す判断
 - `Core/QuickMemoLauncher.swift`: タブのメモを別アプリのQuickMemoで開き、許可した場合だけ一覧用に読む（どちらも既定は無効）
 - `UI/AppCoordinator.swift`: 監視イベントを通知、履歴、サウンド、スリープへ伝播
 - `UI/NotchView.swift`: ノッチUI
@@ -45,6 +47,10 @@ SubghostはSwiftUI製のmacOSメニューバー／ノッチ常駐アプリです
 ## プライバシー
 
 本文プレビューは既定で無効です。無効中は会話本文を読まず、履歴にはプレースホルダだけを保存します。無効へ切り替えた時点で既存の履歴本文も置換します。Codexの使用量取得も既定では無効で、明示的に有効にした場合だけローカル記録を読みます。診断ダンプは明示設定時だけ有効です。
+
+画面共有・カメラ使用中の非表示（`concealReason`）は表示だけを変えます。`hidePreviewText`は履歴を消すため、代わりに切り替えないでください。本文を画面や通知へ新しく出すときは、`concealReason`を確認します。
+
+CLIから受け取る本文は、切り詰めや行分割より前に`SecretMasker`へ通します。`session_id`、作業フォルダ、記録のパスは照合に使うため通しません。
 
 ## ビルドとテスト
 

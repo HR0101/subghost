@@ -179,9 +179,9 @@ nonisolated enum HookEventDecoder {
             sessionID: Self.sessionID(in: dict, fallback: fallbackSessionID),
             cwd: Self.cwd(in: dict, fallback: fallbackCwd),
             transcriptPath: Self.transcriptPath(in: dict),
-            prompt: kind == .userPromptSubmit ? Self.prompt(in: dict) : nil,
+            prompt: kind == .userPromptSubmit ? SecretMasker.mask(Self.prompt(in: dict)) : nil,
             lastAssistantMessage: (kind == .stop || kind == .subagentStop || kind == .stopFailure)
-                ? Self.lastAssistantMessage(in: dict, includeMessageFallback: kind == .stop)
+                ? SecretMasker.mask(Self.lastAssistantMessage(in: dict, includeMessageFallback: kind == .stop))
                 : nil,
             toolName: toolName,
             stepLabel: stepLabel,
@@ -425,7 +425,7 @@ nonisolated enum HookEventDecoder {
                 return detail
             }
             if kind.count > 3, Int(kind) == nil, kind != "unknown" {
-                return kind
+                return SecretMasker.mask(kind)
             }
             return nil
         }
@@ -433,7 +433,8 @@ nonisolated enum HookEventDecoder {
 
     private static func oneLine(_ text: String?, maxLength: Int = 120) -> String? {
         guard let text else { return nil }
-        let flat = text
+        // 切り詰めた後ではキーの形が崩れるため、先に伏せる
+        let flat = SecretMasker.mask(text)
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "\r", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)

@@ -69,6 +69,10 @@ final class AppCoordinator {
     /// キャッシュし、変更のたびに明示的に更新することでボタンの見た目を追従させる。
     /// (実機で確認した不具合: ボタンを押しても消音自体は効くが、アイコン表示が変わらなかった)
     private(set) var isMuted = false
+    /// 画面共有やカメラの使用中に、本文を一時的に隠している理由。隠していなければ nil
+    private(set) var concealReason: ConcealReason?
+    @ObservationIgnored private var isCameraInUse = false
+    @ObservationIgnored private var cameraCheckTask: Task<Void, Never>?
     @ObservationIgnored private var soundDefaultsObserver: NSObjectProtocol?
 
     // MARK: - 初回起動の案内
@@ -120,6 +124,7 @@ final class AppCoordinator {
         // 同期することで、通常起動とUIテスト用設定のどちらも正しい表示へ合わせる。
         isMuted = !SoundAlerts.isEnabled
         if AppearancePreferences.hidePreviewText { activity.redactSummaries() }
+        activity.maskStoredSecrets()
         NotificationManager.shared.setup()
         SoundAlerts.shared.play(.appLaunched)
 
@@ -218,7 +223,8 @@ final class AppCoordinator {
         }
         sleepScheduler.reserve(
             target,
-            label: "\(info.profile.displayName)（\(info.displayName)）"
+            // 予約の文言は設定画面にも残るため、会話から作られるセッション名は使わない
+            label: "\(info.profile.displayName)（\(info.locationName)）"
         )
     }
 
@@ -323,9 +329,42 @@ final class AppCoordinator {
         }
     }
 
+    // MARK: - 画面共有・カメラ使用中のプライバシー
+
+    /// 画面共有とカメラの使用を調べ、本文を隠すかどうかを決め直す。
+    /// 隠すのは表示だけで、監視、読み取り、保存済みの履歴には影響しない。
+    func refreshPrivacyMode() {
+        updateConcealReason()
+        guard PrivacyModePreferences.concealsDuringCameraUse, cameraCheckTask == nil else { return }
+        cameraCheckTask = Task { [weak self] in
+            let isInUse = await Task.detached(priority: .utility) { CameraUseDetector.isCameraInUse() }.value
+            guard let self else { return }
+            self.cameraCheckTask = nil
+            self.isCameraInUse = isInUse
+            self.updateConcealReason()
+        }
+    }
+
+    private func updateConcealReason() {
+        let reason = ConcealReason.evaluate(
+            isScreenCaptured: ScreenCaptureDetector.isScreenCaptured,
+            isCameraInUse: isCameraInUse,
+            concealsDuringScreenSharing: PrivacyModePreferences.concealsDuringScreenSharing,
+            concealsDuringCameraUse: PrivacyModePreferences.concealsDuringCameraUse
+        )
+        if concealReason != reason { concealReason = reason }
+    }
+
+    /// 画面に出すセッション名。隠している間は、会話から作られた名前を使わない。
+    func displayedName(for info: SessionInfo) -> String {
+        concealReason == nil ? info.displayName : info.locationName
+    }
+
     // MARK: - 状態遷移イベント (設計書 4.1 / 4.2)
 
     private func handle(event: DetectorEvent, session: MonitoredSession) {
+        // 定期的な確認を待つと、共有を始めた直後の通知に本文が出てしまう
+        updateConcealReason()
         switch event {
         case .becameCompleted(let preview):
             activity.record(kind: .completed, session: session.info, preview: preview)
@@ -335,7 +374,8 @@ final class AppCoordinator {
                 state: .completed,
                 preview: preview,
                 prompt: session.lastUserPrompt,
-                tasks: session.taskList
+                tasks: session.taskList,
+                concealReason: concealReason
             )
             // スリープ予約より先に通知・音を出す。寝る前に「何が終わったか」は必ず残す。
             sleepScheduler.noteFinished(SleepSessionSnapshot(info: session.info, state: .completed))
@@ -350,7 +390,8 @@ final class AppCoordinator {
                 state: .error,
                 preview: preview,
                 prompt: session.lastUserPrompt,
-                tasks: session.taskList
+                tasks: session.taskList,
+                concealReason: concealReason
             )
             sleepScheduler.noteFinished(SleepSessionSnapshot(info: session.info, state: .error))
             if AlertGate.allowsAutoExpand(.error, session: session.info) {
@@ -556,6 +597,7 @@ final class AppCoordinator {
         } else if isPointerInside {
             hoverChanged(to: true)
         }
+        refreshPrivacyMode()
         panelController?.preferencesChanged()
     }
 

@@ -87,6 +87,7 @@ enum SettingsStore {
         AppearancePreferences.sessionListMaxRowsKey,
         AppearancePreferences.expandedCornerRadiusKey,
         AppearancePreferences.hidePreviewTextKey,
+        PrivacyModePreferences.screenSharingKey, PrivacyModePreferences.cameraKey,
         ActivityPreferences.limitKey,
         ActivityPreferences.recordingEnabledKey,
         NotificationPreferences.masterKey,

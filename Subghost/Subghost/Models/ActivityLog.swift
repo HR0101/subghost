@@ -58,7 +58,7 @@ nonisolated struct ActivityEntry: Codable, Identifiable, Equatable, Sendable {
     let sessionPID: Int32
     let agentID: String
     let agentName: String
-    let sessionName: String
+    var sessionName: String
     var summary: String
     var isRead: Bool
 
@@ -123,9 +123,9 @@ final class ActivityStore {
     func record(kind: ActivityKind, session: SessionInfo, preview: [String]) {
         // 記録そのものを止めている場合と、この種類だけ除外している場合
         guard ActivityPreferences.isRecordingEnabled, ActivityPreferences.records(kind) else { return }
-        let summary = AppearancePreferences.maskedPreview(preview)
+        let summary = SecretMasker.mask(AppearancePreferences.maskedPreview(preview)
             .prefix(3)
-            .joined(separator: " ")
+            .joined(separator: " "))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         append(ActivityEntry(
             kind: kind,
@@ -186,6 +186,20 @@ final class ActivityStore {
             changed = true
         }
         if changed { persist() }
+    }
+
+    /// 伏せ字の処理が無かった版で保存した本文からも、機密情報を取り除く。
+    /// 保存済みの内容を書き換えるため、読み込みでは行わず、起動時に明示的に呼ぶ。
+    func maskStoredSecrets() {
+        let masked = entries.map { entry in
+            var entry = entry
+            entry.summary = SecretMasker.mask(entry.summary)
+            entry.sessionName = SecretMasker.mask(entry.sessionName)
+            return entry
+        }
+        guard masked != entries else { return }
+        entries = masked
+        persist()
     }
 
     private func persist() {
