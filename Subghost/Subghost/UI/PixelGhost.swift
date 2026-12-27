@@ -272,14 +272,19 @@ private struct PhaseAnimatorFrames<Content: View>: View {
     let second: PixelSprite
     let duration: Double
     @ViewBuilder let content: (PixelSprite) -> Content
+    @State private var showsSecond = false
 
     var body: some View {
-        PhaseAnimator([false, true]) { showSecond in
-            content(showSecond ? second : first)
-        } animation: { _ in
-            // ドット絵なので中間状態を作らず、パッと切り替える
-            .linear(duration: 0.01).delay(duration)
-        }
+        // ドット絵なので中間状態を作らず、パッと切り替える。
+        // PhaseAnimatorやTimelineViewは待っている間も画面の更新ごとに動くため、
+        // 切り替わる時刻にだけ状態を変える。
+        content(showsSecond ? second : first)
+            .task(id: duration) {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(duration))
+                    showsSecond.toggle()
+                }
+            }
     }
 }
 

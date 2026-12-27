@@ -2013,12 +2013,8 @@ struct StateDot: View {
     var body: some View {
         Group {
             if shouldPulse {
-                baseDot
-                    .phaseAnimator([1.0, 0.35]) { view, phase in
-                        view.opacity(phase)
-                    } animation: { _ in
-                        .easeInOut(duration: 0.7)
-                    }
+                PulsingDot(color: color)
+                    .frame(width: size, height: size)
             } else {
                 baseDot
             }
@@ -2036,6 +2032,55 @@ struct StateDot: View {
     }
 }
 
+
+/// 点滅する点。
+///
+/// 作業中はずっと表示されるため、SwiftUIのアニメーションでは画面の更新ごとに
+/// アプリ側の再描画が走り続ける。Core Animationへ任せ、描画サーバ側だけで動かす。
+private struct PulsingDot: NSViewRepresentable {
+    let color: Color
+
+    func makeNSView(context: Context) -> DotView { DotView() }
+
+    func updateNSView(_ view: DotView, context: Context) {
+        view.layer?.backgroundColor = NSColor(color).cgColor
+    }
+
+    final class DotView: NSView {
+        private static let animationKey = "pulse"
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
+
+        override func layout() {
+            super.layout()
+            layer?.cornerRadius = min(bounds.width, bounds.height) / 2
+        }
+
+        /// ウインドウから外れるとアニメーションが失われるため、載るたびに付け直す
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil else { return }
+            let pulse = CABasicAnimation(keyPath: "opacity")
+            pulse.fromValue = 1.0
+            pulse.toValue = 0.35
+            pulse.duration = 0.7
+            pulse.autoreverses = true
+            pulse.repeatCount = .infinity
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            pulse.isRemovedOnCompletion = false
+            layer?.add(pulse, forKey: Self.animationKey)
+        }
+
+        /// 飾りなので、下にある操作を妨げない
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
 
 // MARK: - 使用量の表示
 

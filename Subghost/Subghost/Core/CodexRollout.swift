@@ -20,39 +20,29 @@ nonisolated enum CodexRollout {
 
     /// 日付階層とISO日時を含むファイル名から、直近のセッション記録を選ぶ。
     /// ファイル時刻APIを使わず、Codexの命名規則どおりの辞書順で比較する。
-    static func latestPath() -> String? {
-        matchingPath(sessionID: nil)
+    static func latestPath(in directory: URL = sessionsDirectory) -> String? {
+        newestRollout(in: directory) { _ in true }
     }
 
-    /// 指定されたセッションIDに一致する最新の rollout ファイルを優先して探す。
-    /// ID が指定されていない、または見つからない場合は最新の rollout を返す。
-    static func matchingPath(sessionID: String?) -> String? {
-        let manager = FileManager.default
-        guard let walker = manager.enumerator(
-            at: sessionsDirectory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else { return nil }
+    /// 指定されたセッションIDの記録を返す。
+    /// 見つからない場合に最新の記録で代用すると、別の会話の本文を表示してしまう。
+    static func matchingPath(sessionID: String?, in directory: URL = sessionsDirectory) -> String? {
+        guard let sessionID, !sessionID.isEmpty else { return nil }
+        return newestRollout(in: directory) { $0.contains(sessionID) }
+    }
 
-        let needle = (sessionID?.isEmpty == false) ? sessionID : nil
-        var newestMatching: String?
-        var newestAny: String?
-        for case let url as URL in walker {
-            guard url.pathExtension == "jsonl" else { continue }
-            let path = url.path
-            if let current = newestAny {
-                if path > current { newestAny = path }
-            } else {
-                newestAny = path
-            }
-            if let needle, url.lastPathComponent.contains(needle) {
-                if let currentMatch = newestMatching {
-                    if path > currentMatch { newestMatching = path }
-                } else {
-                    newestMatching = path
-                }
+    /// 新しい日付のフォルダから順に降り、最初に条件へ合ったファイルを返す。
+    private static func newestRollout(in directory: URL, where matches: (String) -> Bool) -> String? {
+        let children = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        for child in children.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
+            if child.pathExtension == "jsonl" {
+                if matches(child.lastPathComponent) { return child.path }
+            } else if child.hasDirectoryPath,
+                      let found = newestRollout(in: child, where: matches) {
+                return found
             }
         }
-        return newestMatching ?? newestAny
+        return nil
     }
 }

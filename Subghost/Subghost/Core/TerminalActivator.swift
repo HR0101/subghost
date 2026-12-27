@@ -287,22 +287,26 @@ enum TerminalActivator {
 
     /// ttyを使っているプロセスの祖先をたどり、どのターミナルの配下かを判定する
     static func hostingTerminal(tty: String) -> TerminalApp? {
-        // 起動中ターミナルの pid → 種別 の対応表を作る
+        ProcessTree.host(ofTTY: tty, in: runningTerminals())
+    }
+
+    /// 表示用のターミナル名。`ps` を伴う照会はメインアクターの外で行う。
+    static func hostingTerminalName(tty: String) async -> String? {
+        let terminals = runningTerminals()
+        return await Task.detached(priority: .utility) {
+            ProcessTree.host(ofTTY: tty, in: terminals)?.displayName
+        }.value
+    }
+
+    /// 起動中ターミナルの pid → 種別 の対応表
+    private static func runningTerminals() -> [Int32: TerminalApp] {
         var terminalsByPID: [Int32: TerminalApp] = [:]
         for app in TerminalApp.allCases {
             for instance in NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID) {
                 terminalsByPID[instance.processIdentifier] = app
             }
         }
-        guard !terminalsByPID.isEmpty else { return nil }
-
-        let parents = ProcessTree.parentMap()
-        for pid in ProcessTree.pids(onTTY: tty) {
-            if let app = ProcessTree.findAncestor(of: pid, in: terminalsByPID, parents: parents) {
-                return app
-            }
-        }
-        return nil
+        return terminalsByPID
     }
 
     // MARK: - ターミナル.app のタブ選択 (AppleScript)
@@ -427,6 +431,13 @@ nonisolated enum ProcessTree {
         let device = tty.hasPrefix("/dev/") ? String(tty.dropFirst(5)) : tty
         guard !device.isEmpty, let output = runPS(["-t", device, "-o", "pid="]) else { return [] }
         return parsePIDs(output)
+    }
+
+    /// ttyを使っているプロセスの祖先から、対応表に載っているプロセスを探す
+    static func host<T>(ofTTY tty: String, in table: [Int32: T]) -> T? {
+        guard !table.isEmpty else { return nil }
+        let parents = parentMap()
+        return pids(onTTY: tty).lazy.compactMap { findAncestor(of: $0, in: table, parents: parents) }.first
     }
 
     /// pidの祖先をたどり、対応表に載っているプロセスを探す

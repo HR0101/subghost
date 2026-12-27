@@ -111,6 +111,23 @@ nonisolated struct HookEvent: Sendable, Equatable {
     /// Notification のメッセージ本文（レート制限警告等の判定に使う）
     let notificationMessage: String?
 
+    /// タスク1往復の識別子（Claudeは prompt_id、Codexは turn_id）。無いCLIもある。
+    let turnID: String?
+    /// SessionStart の発生理由（"startup" / "resume" / "clear" / "compact" など）
+    let sessionStartSource: String?
+    /// Notification の種別（"permission_prompt" / "idle_prompt" など）
+    let notificationType: String?
+
+    /// 作業の途中で、ユーザーの判断を待っていることを示す通知か
+    var isAttentionRequest: Bool {
+        guard kind == .notification, let notificationType else { return false }
+        return Self.attentionNotificationTypes.contains(notificationType)
+    }
+
+    private static let attentionNotificationTypes: Set<String> = [
+        "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "ToolPermission",
+    ]
+
     /// 作業ディレクトリ名（表示用）
     var projectName: String? {
         guard let cwd, !cwd.isEmpty else { return nil }
@@ -142,8 +159,9 @@ nonisolated enum HookEventDecoder {
         }
 
         guard let rawName = Self.eventName(in: dict) ?? fallbackEventName,
-              let kind = HookEventKind(normalizing: rawName)
+              let namedKind = HookEventKind(normalizing: rawName)
         else { return nil }
+        let kind = Self.refinedKind(namedKind, in: dict)
 
         let toolName = Self.toolName(in: dict)
         let toolInput = Self.toolInput(in: dict)
@@ -168,8 +186,26 @@ nonisolated enum HookEventDecoder {
             toolName: toolName,
             stepLabel: stepLabel,
             errorDetail: kind == .stopFailure ? Self.stopFailureDetail(in: dict) : nil,
-            notificationMessage: kind == .notification ? Self.oneLine(dict["message"] as? String) : nil
+            notificationMessage: kind == .notification ? Self.oneLine(dict["message"] as? String) : nil,
+            turnID: Self.firstString(in: dict, keys: ["prompt_id", "turn_id"]),
+            sessionStartSource: kind == .sessionStart ? Self.firstString(in: dict, keys: ["source"]) : nil,
+            notificationType: kind == .notification
+                ? Self.firstString(in: dict, keys: ["notification_type", "notificationType"]) : nil
         )
+    }
+
+    /// Antigravityは中断や失敗も `Stop` で知らせるため、終了理由から種別を決め直す。
+    private static func refinedKind(_ kind: HookEventKind, in dict: [String: Any]) -> HookEventKind {
+        guard kind == .stop else { return kind }
+        switch dict["terminationReason"] as? String {
+        case "ERROR": return .stopFailure
+        case "USER_CANCELED": return .interrupt
+        default: return kind
+        }
+    }
+
+    private static func firstString(in dict: [String: Any], keys: [String]) -> String? {
+        keys.lazy.compactMap { dict[$0] as? String }.first { !$0.isEmpty }
     }
 
     private static func sessionID(in dict: [String: Any], fallback: String?) -> String {
@@ -216,7 +252,8 @@ nonisolated enum HookEventDecoder {
         in dict: [String: Any],
         includeMessageFallback: Bool = false
     ) -> String? {
-        var keys = ["last_assistant_message", "lastAssistantMessage", "assistant_message"]
+        // prompt_response はGemini CLIの AfterAgent が渡す返答本文
+        var keys = ["last_assistant_message", "lastAssistantMessage", "assistant_message", "prompt_response"]
         if includeMessageFallback { keys.append("message") }
         for key in keys {
             if let value = dict[key] as? String,

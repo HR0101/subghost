@@ -77,10 +77,20 @@ private struct SubghostMenuBarContent: View {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 単体テストのホストとして起動された場合は監視を始めない。
+        // 実環境のソケット・ブリッジ・CLI設定をテストが書き換えないようにする。
+        guard !Self.isHostingUnitTests else { return }
         AppCoordinator.shared.start()
     }
 
+    private static var isHostingUnitTests: Bool {
+        // UIテストは別プロセスのアプリを操作するため、通常どおり起動する
+        !ProcessInfo.processInfo.arguments.contains("--ui-testing")
+            && NSClassFromString("XCTestCase") != nil
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        guard !Self.isHostingUnitTests else { return }
         AppCoordinator.shared.hotkey.unregister()
         AppCoordinator.shared.watcher.stop()
         // 待たせているフック接続を解放してから終了する（CLIを止めたままにしない）

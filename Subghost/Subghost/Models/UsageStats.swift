@@ -25,7 +25,7 @@ nonisolated enum UsagePreferences {
 
     /// Codexのセッション記録を使用量取得のために読むか。
     /// 読み取るのはレート制限イベントだけで、会話本文は保存・表示しない。
-    static let defaultCodexCollectionEnabled = true
+    static let defaultCodexCollectionEnabled = false
 
     static var isCodexCollectionEnabled: Bool {
         NotchPreferences.bool(

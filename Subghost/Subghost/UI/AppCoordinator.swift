@@ -74,7 +74,7 @@ final class AppCoordinator {
 
     @ObservationIgnored private static let hasCompletedOnboardingKey = "hasCompletedOnboarding"
     @ObservationIgnored private static let hookMigrationVersionKey = "hookMigrationVersion"
-    @ObservationIgnored private static let currentHookMigrationVersion = 2
+    @ObservationIgnored private static let currentHookMigrationVersion = 4
 
     private static func hookMigrationKey(for target: HookTarget) -> String {
         "hookMigration.v\(currentHookMigrationVersion).\(target.rawValue)"
@@ -105,6 +105,9 @@ final class AppCoordinator {
 
     func start() {
         let isUITesting = ProcessInfo.processInfo.arguments.contains("--ui-testing")
+        // 本文の表示設定を読む前に行う。後にすると、保存済みの履歴が伏せ字へ置き換わる。
+        PrivacyDefaults.migrate(
+            isExistingUser: UserDefaults.standard.bool(forKey: Self.hasCompletedOnboardingKey))
         if isUITesting {
             UserDefaults.standard.set(false, forKey: Self.hasCompletedOnboardingKey)
             UserDefaults.standard.set(false, forKey: "soundEnabled")
@@ -171,7 +174,7 @@ final class AppCoordinator {
             guard !defaults.bool(forKey: targetKey) else { continue }
 
             do {
-                try HookInstaller.install(target)
+                if !HookInstaller.isUpToDate(target) { try HookInstaller.install(target) }
                 defaults.set(true, forKey: targetKey)
             } catch {
                 migrationSucceeded = false

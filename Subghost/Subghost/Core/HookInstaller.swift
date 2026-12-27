@@ -41,7 +41,7 @@ nonisolated enum HookTarget: String, CaseIterable, Identifiable, Sendable {
 
     /// フック定義を書き込むファイル
     var settingsURL: URL {
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        let home = HookInstaller.homeDirectory
         switch self {
         case .claude: return home.appendingPathComponent(".claude/settings.json")
         case .codex: return home.appendingPathComponent(".codex/hooks.json")
@@ -58,7 +58,7 @@ nonisolated enum HookTarget: String, CaseIterable, Identifiable, Sendable {
             return ["SessionStart", "SessionEnd", "UserPromptSubmit",
                     "PreToolUse", "PostToolUse", "PostToolUseFailure",
                     "Notification", "SubagentStart", "SubagentStop",
-                    "Stop", "StopFailure", "PreCompact"]
+                    "Stop", "StopFailure", "Interrupt", "PreCompact"]
         case .codex:
             // 状態監視に必要なライフサイクルだけを登録し、承認処理には介入しない。
             return ["SessionStart", "SessionEnd", "UserPromptSubmit",
@@ -98,7 +98,7 @@ nonisolated enum HookTarget: String, CaseIterable, Identifiable, Sendable {
     var isLikelyInstalled: Bool {
         let fm = FileManager.default
         if self == .antigravity {
-            let home = fm.homeDirectoryForCurrentUser
+            let home = HookInstaller.homeDirectory
             return fm.fileExists(atPath: home.appendingPathComponent(".gemini/antigravity-cli").path)
                 || fm.fileExists(atPath: home.appendingPathComponent(".gemini/config").path)
                 || fm.fileExists(atPath: home.appendingPathComponent(".gemini").path)
@@ -129,6 +129,9 @@ nonisolated enum HookTarget: String, CaseIterable, Identifiable, Sendable {
 
 nonisolated enum HookInstaller {
 
+    /// 設定ファイルとブリッジを置く基準。テストでは一時フォルダへ差し替える。
+    @TaskLocal static var homeDirectory = FileManager.default.homeDirectoryForCurrentUser
+
     /// Subghostが追加したフックを見分けるための目印
     static let marker = "subghost-bridge"
 
@@ -141,7 +144,7 @@ nonisolated enum HookInstaller {
     /// Unixドメインソケットのパスは sockaddr_un.sun_path（macOSでは104バイト）に収める必要があるため、
     /// "Application Support" のような長いパスは使わずホーム直下の短い名前にする。
     static var supportDirectory: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        homeDirectory
             .appendingPathComponent(".subghost", isDirectory: true)
     }
 
@@ -203,9 +206,6 @@ nonisolated enum HookInstaller {
 
         emit_passthrough() {
             case "$SRC:$EV" in
-                antigravity:PreToolUse)
-                    printf '{"decision":"ask"}\\n'
-                    ;;
                 copilot:permissionRequest|copilot:PermissionRequest)
                     printf '{"permissionDecision":"ask"}\\n'
                     ;;
@@ -227,26 +227,41 @@ nonisolated enum HookInstaller {
 
         # どのセッションのイベントかを特定するため、CLI本体のpidとttyを探す。
         #
-        # フックはCLIから "/bin/sh -c ..." 経由で起動され、この中間シェルは
-        # 制御端末を持たない（tty が "??" になる）。そのため親を1段見るだけでは
-        # 特定できず、祖先をたどって最初に制御端末を持つプロセス＝CLI本体を探す。
+        # フックはCLIから "/bin/sh -c ..." 経由で起動される。すぐ消えるシェルは
+        # 読み飛ばし、最も近いシェル以外の祖先をCLI本体とみなす。
+        # CLIの中から起動された別のCLIは制御端末を持たないことがあるため、
+        # 端末を持つ外側のCLIと取り違えないよう、pidはttyの有無によらず決める。
+        # ttyは、CLI本体かその祖先のうち最初に見つかったものを使う。
         AGENT_TTY=""
         AGENT_PID=""
         cur=$PPID
         depth=0
         while [ "$cur" -gt 1 ] && [ "$depth" -lt 10 ]; do
-            line=$(ps -o ppid=,tty= -p "$cur" 2>/dev/null) || break
+            line=$(ps -o ppid=,tty=,comm= -p "$cur" 2>/dev/null) || break
             [ -z "$line" ] && break
-            parent=$(echo $line | awk '{print $1}')
-            term=$(echo $line | awk '{print $2}')
-            if [ -n "$term" ] && [ "$term" != "??" ]; then
+            read -r parent term name <<LINE
+        $line
+        LINE
+            name=${name##*/}
+            case "${name#-}" in
+                sh|bash|zsh|dash|ksh|fish) ;;
+                *) [ -z "$AGENT_PID" ] && AGENT_PID="$cur" ;;
+            esac
+            if [ -n "$AGENT_PID" ] && [ -n "$term" ] && [ "$term" != "??" ]; then
                 AGENT_TTY="/dev/$term"
-                AGENT_PID="$cur"
                 break
             fi
             cur=$parent
             depth=$((depth + 1))
         done
+
+        # Codexは複数タブで1つの常駐サーバを共有し、そこからフックを起動しうる。
+        # サーバのpidやttyは最初に開いたタブのものなので、宛先の手がかりに使わない。
+        if [ "$SRC" = "codex" ] && [ -n "$AGENT_PID" ]; then
+            case " $(ps -o args= -p "$AGENT_PID" 2>/dev/null) " in
+                *" app-server "*) AGENT_PID=""; AGENT_TTY="" ;;
+            esac
+        fi
 
         # 端末・ホストアプリ識別の環境情報を安全に1行へ整えて添える。
         sanitize() { printf '%s' "$1" | tr -d '\\r\\n'; }
@@ -500,8 +515,6 @@ nonisolated enum HookInstaller {
 
     private static func passthroughPayload(source: String, event: String) -> String? {
         switch (source, event) {
-        case ("antigravity", "PreToolUse"):
-            return #"{"decision":"ask"}"#
         case ("copilot", "permissionRequest"), ("copilot", "PermissionRequest"):
             return #"{"permissionDecision":"ask"}"#
         case ("antigravity", _), ("gemini", _), ("copilot", _):
@@ -574,6 +587,14 @@ nonisolated enum HookInstaller {
         try backupSettings(target)
         root = addHooks(to: root, scriptPath: bridgeScriptPath, target: target)
         try writeSettings(root, target: target)
+    }
+
+    /// 登録済みの内容が現行版と同じか。同じなら設定ファイルを書き換えずに済む
+    /// （Codexは内容が変わると、ユーザーに信頼の再承認を求める）。
+    static func isUpToDate(_ target: HookTarget) -> Bool {
+        guard let root = try? loadSettings(target) else { return false }
+        let expected = addHooks(to: root, scriptPath: bridgeScriptPath, target: target)
+        return NSDictionary(dictionary: root).isEqual(to: expected)
     }
 
     /// Subghostが追加したフックだけを取り除く

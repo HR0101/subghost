@@ -559,6 +559,31 @@ nonisolated enum TranscriptReader {
         }
     }
 
+    /// 1回の読み込みから、表示に必要な項目をまとめて取り出す。
+    static func snapshot(_ query: TranscriptQuery) -> TranscriptSnapshot {
+        var result = TranscriptSnapshot()
+        if let sessionID = query.claudeSessionID { result.tasks = latestClaudeTaskList(sessionID: sessionID) }
+        guard let path = query.path else { return result }
+
+        if query.needsSessionRoot, let root = sessionRoot(transcriptPath: path) {
+            let name = (root as NSString).lastPathComponent
+            result.sessionRootName = name.isEmpty ? nil : name
+        }
+        guard let text = readTail(path: path) else { return result }
+        result.title = sessionTitle(inJSONLines: text)
+        result.userPrompt = latestUserText(inJSONLines: text)
+        if query.readsTasksFromTranscript { result.tasks = latestTaskList(inJSONLines: text) }
+        if query.needsAnswer { result.answer = latestAssistantText(inJSONLines: text) }
+        return result
+    }
+
+    /// 記録ファイルの大きさ。
+    static func fileSize(path: String) -> UInt64? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        return try? handle.seekToEnd()
+    }
+
     /// ファイル末尾の一定量を文字列として読む。
     /// 先頭が行の途中で切れる可能性があるため、最初の改行までは捨てる。
     static func readTail(path: String) -> String? {
@@ -582,4 +607,25 @@ nonisolated enum TranscriptReader {
             return nil
         }
     }
+}
+
+// MARK: - まとめ読み
+
+/// 記録から読み取る範囲
+nonisolated struct TranscriptQuery: Sendable {
+    let path: String?
+    /// Claude Codeのタスクファイルを読む場合のsession_id
+    let claudeSessionID: String?
+    let readsTasksFromTranscript: Bool
+    let needsSessionRoot: Bool
+    let needsAnswer: Bool
+}
+
+/// 記録から読み取った内容。見つからなかった項目は nil のままにする。
+nonisolated struct TranscriptSnapshot: Sendable {
+    var sessionRootName: String?
+    var title: String?
+    var userPrompt: String?
+    var tasks: [AITaskItem]?
+    var answer: [String] = []
 }
