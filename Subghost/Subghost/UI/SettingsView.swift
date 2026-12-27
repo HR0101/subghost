@@ -307,6 +307,8 @@ private struct GeneralSettingsView: View {
     @AppStorage(NotchPreferences.hideInactiveSessionsKey) private var hideInactiveSessions = true
     @AppStorage(NotchPreferences.inactiveSessionThresholdKey)
     private var inactiveSessionThreshold = 1_800.0
+    @AppStorage(QuickMemoPreferences.enabledKey) private var quickMemoEnabled = false
+    @State private var isQuickMemoInstalled = false
     @State private var launchAtLogin = false
     @State private var isChangingLoginItem = false
     @State private var loginItemError: String?
@@ -460,6 +462,20 @@ private struct GeneralSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            Section("QuickMemo連携") {
+                Toggle("セッションのメニューに「メモを開く」を表示", isOn: $quickMemoEnabled)
+                if quickMemoEnabled && !isQuickMemoInstalled {
+                    Text("quick-memoコマンドが見つからないため、メニューには表示されません。")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                Text("別アプリのQuickMemo（\(QuickMemoLauncher.minimumVersion)以降）で、そのタブのメモを開きます。Ghosttyとターミナル.appのセッションで使えます。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("渡すのは端末の番号と種類だけです。ターミナル.appでは、メモの名前に使う作業フォルダも伝えます。会話の内容は渡さず、メモの内容も読み取りません。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Section("監視方式") {
                 LabeledContent("作業途中／完了", value: "CLIフック")
                 Text("Subghostからプロンプト、承認、質問への回答は送信しません。")
@@ -470,6 +486,7 @@ private struct GeneralSettingsView: View {
         .formStyle(.grouped)
         .onAppear {
             launchAtLogin = LoginItemManager.isEnabled
+            isQuickMemoInstalled = QuickMemoLauncher.executablePath() != nil
             normalizePollInterval()
         }
         .onChange(of: pollInterval) { _, _ in normalizePollInterval() }

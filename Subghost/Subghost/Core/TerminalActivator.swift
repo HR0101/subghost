@@ -299,7 +299,7 @@ enum TerminalActivator {
     }
 
     /// 起動中ターミナルの pid → 種別 の対応表
-    private static func runningTerminals() -> [Int32: TerminalApp] {
+    static func runningTerminals() -> [Int32: TerminalApp] {
         var terminalsByPID: [Int32: TerminalApp] = [:]
         for app in TerminalApp.allCases {
             for instance in NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID) {
