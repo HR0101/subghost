@@ -769,6 +769,7 @@ struct NotchView: View {
             sleepReservationBanner
 
             let visible = coordinator.watcher.visibleSessions
+            let canOpenMemo = QuickMemoPreferences.isEnabled && QuickMemoLauncher.executablePath() != nil
             if !visible.isEmpty {
                 ScrollView(.vertical) {
                     LazyVStack(spacing: NotchLayout.sessionRowSpacing) {
@@ -781,7 +782,10 @@ struct NotchView: View {
                                 ),
                                 onJump: { coordinator.jump(to: session) },
                                 onHide: { coordinator.hideSession(session) },
-                                onToggleSleep: { coordinator.toggleSleepReservation(for: session) }
+                                onToggleSleep: { coordinator.toggleSleepReservation(for: session) },
+                                onOpenMemo: canOpenMemo && QuickMemoLauncher.request(for: session.info) != nil
+                                    ? { coordinator.openMemo(for: session) }
+                                    : nil
                             )
                         }
                     }
@@ -1514,6 +1518,8 @@ struct SessionRow: View {
     let onHide: () -> Void
     /// 完了後スリープの予約を入り切りするとき
     let onToggleSleep: () -> Void
+    /// タブのメモを開くとき。QuickMemoを使えないセッションでは nil
+    let onOpenMemo: (() -> Void)?
 
     @State private var isHovering = false
     @State private var isMuteHovering = false
@@ -1688,6 +1694,9 @@ struct SessionRow: View {
                 // 使い終わったセッションを一覧から片付ける。
                 // 監視専用なので、CLIプロセスそのものは操作しない。
                 Menu {
+                    if let onOpenMemo {
+                        Button("メモを開く", action: onOpenMemo)
+                    }
                     Button("一覧から隠す", action: onHide)
                     Button(
                         isSleepReserved
@@ -1717,8 +1726,8 @@ struct SessionRow: View {
                 .frame(width: 26, height: 26)
                 .animation(SubghostTheme.hoverAnimation, value: isHideHovering)
                 .onHover { isHideHovering = $0 }
-                .help("一覧から隠す・スリープ予約")
-                .accessibilityLabel("\(session.info.displayName) を一覧から片付ける")
+                .help(onOpenMemo == nil ? "一覧から隠す・スリープ予約" : "メモを開く・一覧から隠す・スリープ予約")
+                .accessibilityLabel("\(session.info.displayName) の操作")
             }
         }
         .padding(.horizontal, 12)

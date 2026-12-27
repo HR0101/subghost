@@ -440,6 +440,34 @@ final class AppCoordinator {
         Task { await TerminalActivator.jump(to: session.info) }
     }
 
+    /// セッションのタブのメモをQuickMemoで開く
+    func openMemo(for session: MonitoredSession) {
+        collapse()
+        let info = session.info
+        Task {
+            do {
+                try await QuickMemoLauncher.open(info)
+            } catch {
+                NSLog("Subghost: メモを開けませんでした: \(error.localizedDescription)")
+                Self.showMemoError(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Taskの中でモーダル表示すると、閉じるまでメインアクターが塞がり、フックを処理できない。
+    /// 実行ループから表示し、表示中も監視を続ける。
+    private static func showMemoError(_ message: String) {
+        RunLoop.main.perform(inModes: [.common]) {
+            MainActor.assumeIsolated {
+                let alert = NSAlert()
+                alert.messageText = "メモを開けませんでした"
+                alert.informativeText = message
+                NSApp.activate()
+                alert.runModal()
+            }
+        }
+    }
+
     func jump(to entry: ActivityEntry) {
         activity.markRead(entry.id)
         guard let session = watcher.sessions.first(where: {

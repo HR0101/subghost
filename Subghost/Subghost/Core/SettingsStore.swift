@@ -77,6 +77,7 @@ enum SettingsStore {
         NotchPreferences.closeOnOutsideClickKey,
         NotchPreferences.hideInactiveSessionsKey,
         NotchPreferences.inactiveSessionThresholdKey,
+        QuickMemoPreferences.enabledKey,
         SleepPreferences.countdownKey,
         SleepPreferences.includesErrorKey,
         SleepPreferences.repeatsKey,
